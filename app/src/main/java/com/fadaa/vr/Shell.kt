@@ -448,7 +448,8 @@ class Shell(
         tutorial.width = 0.62f
         tutorial.height = tutorial.width * TutorialUi.H_DP / TutorialUi.W_DP
         tutorial.update(invHead)
-        tip.width = 0.17f
+        // حجم ثابت بالنظر مهما كانت المسافة (تقريباً 11 درجة عرض)
+        tip.width = 0.19f * tip.dist
         tip.height = tip.width * TipUi.H_DP / TipUi.W_DP
         tip.update(invHead)
     }
@@ -861,7 +862,7 @@ class Shell(
         if (text.isEmpty() || h == null || r == null) { tip.visible = false; return }
         tip.visible = true
         tip.yaw = r.yawDeg
-        tip.pitch = r.pitchDeg + Math.toDegrees(atan((0.06f / h.t).toDouble())).toFloat()
+        tip.pitch = r.pitchDeg + 3.2f
         tip.dist = (h.t - 0.03f).coerceAtLeast(0.4f)
     }
 

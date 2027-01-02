@@ -102,7 +102,7 @@ class TutorialUi(private val ctx: Context, private val a: TutorialActions) {
         bottom.addView(next, LinearLayout.LayoutParams(Ui.px(130), Ui.px(50)))
         card.addView(bottom, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Ui.px(12) })
 
-        root.addView(card, FrameLayout.LayoutParams(-1, -1))
+        root.addView(card, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         show(0)
     }
 
