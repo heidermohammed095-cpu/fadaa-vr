@@ -6,17 +6,21 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.opengl.Matrix
+import android.view.Surface
+import kotlin.math.atan2
 
 /**
- * اتجاه الراس من حساسات الجهاز وحدها — بدون كاميرا وبدون ARCore.
+ * اتجاه الراس من حساسات الجهاز.
  *
- * نستخدم GAME_ROTATION_VECTOR لأنه يدمج الجايروسكوب والمسرّع بدون
- * البوصلة. البوصلة داخل غرفة فيها حديد تعطي قفزات، وما نحتاج الشمال
- * الحقيقي — نحتاج ثبات.
+ * نسخة أولى كانت تركّب المصفوفات بالترتيب الغلط — العالم كان يطلع
+ * خلفك ومقلوب. هذي النسخة متحقق منها رقمياً (checks/head_math.py):
  *
- * الكلفة على المعالج شبه معدومة مقارنة بدورة SLAM مستمرة.
+ *   V = A · C
+ *   A = مصفوفة الحساس بعد إعادة ترتيب المحاور، مقروءة بترتيب OpenGL
+ *       = من إحداثيات الأرض (شرق، شمال، فوق) إلى إحداثيات الجهاز
+ *   C = دوران +90 حول X = من إحداثيات المشهد (Y فوق، ‎-Z قدّام) إلى الأرض
  */
-class HeadTracker(context: Context) : SensorEventListener {
+class HeadTracker(context: Context, private val displayRotation: Int) : SensorEventListener {
 
     private val sensorManager =
         context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -24,38 +28,30 @@ class HeadTracker(context: Context) : SensorEventListener {
         sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
             ?: sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
-    private val rotationMatrix = FloatArray(16)
+    private val rot = FloatArray(16)
     private val remapped = FloatArray(16)
-    private val tilted = FloatArray(16)
-    private val raw = FloatArray(16)
-
-    /** مصفوفة النظر: من إحداثيات المشهد إلى إحداثيات العين. */
-    private val headView = FloatArray(16)
-
-    /** إزاحة الالتفاف عند إعادة التوسيط. */
+    private val sceneToEnu = FloatArray(16)
+    private val view = FloatArray(16)
     private val recenter = FloatArray(16)
     private val composed = FloatArray(16)
+    private val vec4 = FloatArray(4)
+    private val tmp = FloatArray(16)
 
     @Volatile private var hasReading = false
 
-    private val tiltEnuToGl = FloatArray(16)
+    /** للاختبار الآلي على المحاكي: منظر ثابت بدون حساسات. */
+    @Volatile var fixedPose = false
 
     init {
-        Matrix.setIdentityM(headView, 0)
+        Matrix.setIdentityM(view, 0)
         Matrix.setIdentityM(recenter, 0)
-        Matrix.setIdentityM(composed, 0)
-        // إطار الحساس: X شرق، Y شمال، Z فوق.
-        // إطار OpenGL: X يمين، Y فوق، Z نحو المستخدم.
-        // دوران -90 حول X ينقلنا بينهما.
-        Matrix.setRotateM(tiltEnuToGl, 0, -90f, 1f, 0f, 0f)
+        Matrix.setRotateM(sceneToEnu, 0, 90f, 1f, 0f, 0f)
     }
 
     val isAvailable: Boolean get() = sensor != null
 
     fun start() {
-        sensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
+        sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
     }
 
     fun stop() {
@@ -65,56 +61,56 @@ class HeadTracker(context: Context) : SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_GAME_ROTATION_VECTOR &&
-            event.sensor.type != Sensor.TYPE_ROTATION_VECTOR
-        ) return
+        // بعض أجهزة سامسونج ترجع خمس قيم وتكسر الدالة — نكتفي بأربع.
+        if (event.values.size > 4) {
+            System.arraycopy(event.values, 0, vec4, 0, 4)
+            SensorManager.getRotationMatrixFromVector(rot, vec4)
+        } else {
+            SensorManager.getRotationMatrixFromVector(rot, event.values)
+        }
 
-        SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+        val (ax, ay) = when (displayRotation) {
+            Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+            Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+            Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+            else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+        }
+        SensorManager.remapCoordinateSystem(rot, ax, ay, remapped)
 
-        // الجهاز بالوضع الأفقي: المحور X الجديد هو Y القديم، و Y الجديد هو -X.
-        // إذا طلعت الصورة مقلوبة على صندوقك، بدّل السطر لـ AXIS_MINUS_Y, AXIS_X.
-        SensorManager.remapCoordinateSystem(
-            rotationMatrix,
-            SensorManager.AXIS_Y,
-            SensorManager.AXIS_MINUS_X,
-            remapped
-        )
-
-        // remapped تنقل من إحداثيات الجهاز إلى إطار الحساس.
-        // نريد: من إطار المشهد إلى إحداثيات العين، فنركّب الميلان ثم ننقل.
-        Matrix.multiplyMM(tilted, 0, tiltEnuToGl, 0, remapped, 0)
-        Matrix.transposeM(raw, 0, tilted, 0)
-
-        synchronized(headView) {
-            System.arraycopy(raw, 0, headView, 0, 16)
+        synchronized(view) {
+            Matrix.multiplyMM(view, 0, remapped, 0, sceneToEnu, 0)
             hasReading = true
         }
     }
 
-    /**
-     * يملأ [out] بمصفوفة النظر الحالية. تُستدعى من خيط الرسم بآخر لحظة
-     * قبل الرسم — كل ملي ثانية تأخير هنا تُحسّ بالعين.
-     */
+    /** مصفوفة النظر الحالية (من المشهد إلى العين). */
     fun getHeadView(out: FloatArray) {
-        synchronized(headView) {
+        if (fixedPose) {
+            Matrix.setIdentityM(out, 0)
+            return
+        }
+        synchronized(view) {
             if (!hasReading) {
                 Matrix.setIdentityM(out, 0)
                 return
             }
-            Matrix.multiplyMM(composed, 0, headView, 0, recenter, 0)
+            Matrix.multiplyMM(composed, 0, view, 0, recenter, 0)
             System.arraycopy(composed, 0, out, 0, 16)
         }
     }
 
-    /** يخلّي الاتجاه الحالي هو الأمام. */
+    /** يخلّي اتجاه النظر الحالي هو القدّام، بدون ما يميل الأفق. */
     fun recenter() {
-        synchronized(headView) {
+        synchronized(view) {
             if (!hasReading) return
-            // نأخذ دوران الالتفاف الحالي فقط، حتى لا نميل الأفق.
-            val yaw = Math.atan2(
-                headView[8].toDouble(), headView[10].toDouble()
-            ).toFloat()
-            Matrix.setRotateM(recenter, 0, Math.toDegrees(yaw.toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.multiplyMM(composed, 0, view, 0, recenter, 0)
+            // اتجاه النظر بالعالم = سالب الصف الثالث من مصفوفة النظر.
+            val fx = -composed[2]
+            val fz = -composed[10]
+            val yaw = Math.toDegrees(atan2(fx.toDouble(), (-fz).toDouble())).toFloat()
+            Matrix.setRotateM(tmp, 0, -yaw, 0f, 1f, 0f)
+            System.arraycopy(recenter, 0, composed, 0, 16)
+            Matrix.multiplyMM(recenter, 0, composed, 0, tmp, 0)
         }
     }
 }

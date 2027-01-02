@@ -24,10 +24,27 @@ jobs:
           set -e
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMGR=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1)
-          echo "Using $SDKMGR"
           yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
           "$SDKMGR" --install "platforms;android-35" "build-tools;35.0.0"
           echo "sdk.dir=$SDK" > local.properties
+
+      - name: Hand tracking model (Google MediaPipe)
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fsSL -o app/src/main/assets/hand_landmarker.task \
+            https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task \
+            || echo "::warning::hand model download failed"
+          ls -la app/src/main/assets
+
+      - uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/env
+          key: env-${{ hashFiles('ci/fetch_env.py') }}
+
+      - name: 360 environments (Poly Haven, CC0)
+        run: |
+          pip install --quiet pillow opencv-python-headless numpy
+          python3 ci/fetch_env.py || echo "::warning::environment download failed, app uses drawn skies"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
@@ -37,6 +54,7 @@ jobs:
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Release
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,10 +62,38 @@ jobs:
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest fadaa-vr.apk --title "Fadaa VR" --notes "Install fadaa-vr.apk"
 
-      - name: Artifact
-        if: always()
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: fadaa-vr-apk
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+
+  emulator-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: fadaa-vr-apk
+          path: apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on emulator and take screenshots
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back virtualscene
+          disable-animations: true
+          script: bash ci/emulator-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: shots/

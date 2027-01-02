@@ -2,25 +2,53 @@ package com.fadaa.vr
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.opengl.GLSurfaceView
+import android.os.BatteryManager
 import android.os.Bundle
-import android.util.DisplayMetrics
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AppCompatActivity
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import java.util.concurrent.CopyOnWriteArrayList
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
 
-    private lateinit var glView: GLSurfaceView
-    private lateinit var headTracker: HeadTracker
-    private lateinit var renderer: VrRenderer
+    private lateinit var settings: Settings
+    private lateinit var lens: LensProfile
+    private lateinit var head: HeadTracker
+    private lateinit var camera: CameraSource
+    private lateinit var hands: HandTracker
+    private lateinit var audio: AmbientAudio
     private lateinit var thermal: ThermalGovernor
-    private lateinit var profile: LensProfile
-    private lateinit var camera: CameraPassthrough
+    private lateinit var shell: Shell
+    private lateinit var renderer: Renderer
+    private lateinit var glView: GLSurfaceView
+    private lateinit var offscreen: OffscreenHost
+    private lateinit var uiCtx: android.content.Context
+    private lateinit var home: HomeUi
+    private lateinit var modeHint: TextView
 
-    private val panels = mutableListOf<Panel>()
+    private val uiPanels = CopyOnWriteArrayList<ViewPanel>()
+    private val main = Handler(Looper.getMainLooper())
+    private var resumed = false
+    private var lastDistance = 0f
+    private var volUpLong = false
+    private var pendingCmd: String? = null
+    private var glReady = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -28,138 +56,399 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         goImmersive()
 
-        profile = LensProfile.load(this)
-        headTracker = HeadTracker(this)
-        camera = CameraPassthrough(this)
-
-        buildPanels()
-
-        renderer = VrRenderer(
-            headTracker = headTracker,
-            profile = profile,
-            panelsProvider = { panels },
-            onNeedAttach = { web -> runOnUiThread { web.attach() } },
-            requestRender = { if (::glView.isInitialized) glView.requestRender() },
-            passthrough = camera,
-        )
-
-        // الواقع المختلط يحتاج إذن الكاميرا. نطلبه أول تشغيل،
-        // وإذا رفضه المستخدم يبقى التطبيق شغال بخلفية سوداء.
-        if (camera.hasPermission) camera.start() else askCamera.launch(Manifest.permission.CAMERA)
-
+        settings = Settings(this)
+        lens = LensProfile.load(this)
+        lastDistance = settings.distance
+        @Suppress("DEPRECATION")
+        val rotation = windowManager.defaultDisplay.rotation
+        head = HeadTracker(this, rotation)
+        camera = CameraSource(this).apply { useWide = settings.wideCamera }
+        hands = HandTracker(this)
+        audio = AmbientAudio().apply {
+            volume = settings.ambientVolume
+            setEnvironment(settings.environment)
+        }
         thermal = ThermalGovernor(this)
-        thermal.onScaleChanged = { scale -> renderer.qualityScale = scale }
 
+        uiCtx = Ui.context(this)
+        offscreen = OffscreenHost(this).apply { visibility = View.INVISIBLE }
+
+        shell = Shell(settings, this)
+
+        // القائمة الرئيسية
+        home = HomeUi(uiCtx, settings, lens, IconLoader(this), this)
+        shell.homePanel = addPanel(home.root, HomeUi.W_DP, HomeUi.H_DP)
+        // الكيبورد
+        val kb = KeyboardUi(uiCtx, this)
+        shell.kbPanel = addPanel(kb.root, KeyboardUi.W_DP, KeyboardUi.H_DP)
+        // زر القائمة الصغير اللي يتبع نظرك
+        shell.homeBtnPanel = addPanel(buildHomeButton(), 64, 64)
+
+        renderer = Renderer(shell, settings, lens, head, camera, hands, Panorama(this)) {
+            main.post { onGlReady() }
+        }
         glView = GLSurfaceView(this).apply {
             setEGLContextClientVersion(3)
-            setEGLConfigChooser(8, 8, 8, 8, 24, 0)
+            setEGLConfigChooser(8, 8, 8, 8, 0, 0)
             preserveEGLContextOnPause = true
             setRenderer(renderer)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
         }
-        setContentView(glView)
+        glView.setOnTouchListener { _, e -> onSceneTouch(e); true }
+
+        val root = FrameLayout(this)
+        root.addView(offscreen, FrameLayout.LayoutParams(-1, -1))
+        root.addView(glView, FrameLayout.LayoutParams(-1, -1))
+        modeHint = buildModeToggle()
+        root.addView(modeHint, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = 18
+        })
+        setContentView(root)
+
+        camera.onAnalysisImage = { img ->
+            hands.submit(img, camera.analysisRotation, settings.handTracking)
+        }
+        hands.init()
+        thermal.onScaleChanged = { s -> renderer.qualityScale = s }
+
+        if (!camera.hasPermission) requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
+
+        pendingCmd = intent?.getStringExtra("cmd")
+        startUiLoop()
+        tickStatus()
     }
 
-    /**
-     * النوافذ تنقرأ من panels.json، مو مكتوبة بالكود.
-     * الأحجام بالمتر — لوح بعرض 1.1 متر على بعد مترين يملأ
-     * حوالي 32 درجة، وهذا مريح للقراءة الطويلة.
-     */
-    private fun buildPanels() {
-        val dm = DisplayMetrics().also { windowManager.defaultDisplay.getRealMetrics(it) }
-        val density = dm.densityDpi
-
-        for (s in PanelConfig.load(this)) {
-            val panel = Panel(
-                yawDeg = s.yaw,
-                pitchDeg = s.pitch,
-                distanceM = s.distance,
-                widthM = s.width,
-                heightM = s.height,
-                curved = s.curved,
-            )
-            panel.headLocked = s.headLocked
-            panel.web = WebSurface(
-                activityContext = this,
-                widthPx = s.pixelWidth,
-                heightPx = s.pixelHeight,
-                densityDpi = density,
-                url = s.url,
-                textZoom = s.textZoom,
-            )
-            panels.add(panel)
-        }
+    private fun addPanel(v: View, wDp: Int, hDp: Int): ViewPanel {
+        val w = Ui.px(wDp); val h = Ui.px(hDp)
+        offscreen.addPanel(v, w, h)
+        val p = ViewPanel(v, w, h)
+        uiPanels.add(p)
+        return p
     }
 
-    private val askCamera =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) camera.start() else renderer.passthroughEnabled = false
+    private fun buildHomeButton(): View {
+        val f = FrameLayout(uiCtx)
+        val b = Ui.iconButton(uiCtx, IconDrawable.GRID, 60, Ui.GLASS) { shell.post { shell.toggleHome() } }
+        b.background = Ui.pressable(Ui.GLASS, 0xFF4A4A52.toInt(), 0f, oval = true)
+        f.addView(b, FrameLayout.LayoutParams(Ui.px(60), Ui.px(60), Gravity.CENTER))
+        return f
+    }
+
+    /** زر صغير على الشاشة نفسها (مو بالفضاء): ضغطة طويلة تبدّل نظارة ⇄ شاشة. */
+    private fun buildModeToggle(): TextView {
+        val t = TextView(this).apply {
+            text = "اضغط مطوّلاً هنا: نظارة ⇄ شاشة"
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 12f
+            background = Ui.round(0x99000000.toInt(), 14f)
+            setPadding(28, 12, 28, 12)
         }
+        t.setOnLongClickListener {
+            setStereo(!settings.stereo)
+            Toast.makeText(this, if (settings.stereo) "وضع النظارة" else "وضع الشاشة", Toast.LENGTH_SHORT).show()
+            true
+        }
+        main.postDelayed({ t.alpha = 0.35f; t.text = "⇄" }, 8000)
+        return t
+    }
+
+    private fun onGlReady() {
+        glReady = true
+        restoreWindows()
+        pendingCmd?.let { runCommands(it) }
+        pendingCmd = null
+        updateCameraWanted()
+    }
+
+    // ---------- الدورة ----------
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         goImmersive()
-        headTracker.start()
-        if (camera.hasPermission) camera.start()
+        head.start()
         thermal.start()
-        if (::glView.isInitialized) glView.onResume()
+        audio.volume = settings.ambientVolume
+        audio.start()
+        glView.onResume()
+        updateCameraWanted()
     }
 
     override fun onPause() {
         super.onPause()
-        headTracker.stop()
+        resumed = false
+        head.stop()
         thermal.stop()
-        camera.stop()
-        if (::glView.isInitialized) glView.onPause()
+        audio.stop()
+        camera.setWanted(false)
+        shell.post { shell.save() }
+        settings.save()
+        glView.onPause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         camera.release()
-        for (p in panels) p.web?.release()
+        hands.close()
     }
 
-    /**
-     * الريموتات الرخيصة تدزّ أكواد مختلفة وما أحد يلتزم بمعيار.
-     * نقبل كل اللي ممكن يكون زر اختيار، وشاشة الإعداد تخلي المستخدم
-     * يعيّنها بنفسه بالنسخة الجاية.
-     */
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_CENTER,
-            KeyEvent.KEYCODE_ENTER,
-            KeyEvent.KEYCODE_BUTTON_A,
-            KeyEvent.KEYCODE_SPACE,
-            KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                renderer.click()
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        intent?.getStringExtra("cmd")?.let { if (glReady) runCommands(it) else pendingCmd = it }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) goImmersive()
+    }
+
+    private fun updateCameraWanted() {
+        val need = resumed && (settings.environment == "room" || settings.handTracking)
+        camera.setWanted(need)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_CAMERA) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            camera.tryStart()
+        } else {
+            Toast.makeText(this, "بدون الكاميرا ما أكو واقع مختلط ولا تتبع يد. حطيتك بالليل ويّا النار.", Toast.LENGTH_LONG).show()
+            setEnvironment("campfire")
+            home.refreshEnv()
+        }
+    }
+
+    /** خيط الواجهة يرسم الواجهات اللي تغيّرت، ويّا كل إطار من الشاشة. */
+    private fun startUiLoop() {
+        val ch = Choreographer.getInstance()
+        val cb = object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                val now = android.os.SystemClock.uptimeMillis()
+                for (p in uiPanels) {
+                    try { p.renderIfNeeded(now) } catch (e: Exception) { Log.w(TAG, "رسم واجهة: ${e.message}") }
+                }
+                ch.postFrameCallback(this)
+            }
+        }
+        ch.postFrameCallback(cb)
+    }
+
+    private fun tickStatus() {
+        val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (bi != null) {
+            val level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            val status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            if (level >= 0) home.setBattery(level * 100 / scale.coerceAtLeast(1), charging)
+        }
+        val camState = when {
+            !camera.hasPermission -> "الكاميرا بدون إذن"
+            camera.lastError != null -> camera.lastError!!
+            camera.isRunning -> "الكاميرا شغالة"
+            else -> "الكاميرا متوقفة"
+        }
+        home.setHandStatus("${hands.status} — $camState")
+        main.postDelayed({ tickStatus() }, 2000)
+    }
+
+    // ---------- اللمس والأزرار ----------
+
+    private fun onSceneTouch(e: MotionEvent) {
+        val action = e.actionMasked
+        val count = e.pointerCount
+        val x0 = e.getX(0); val y0 = e.getY(0)
+        val x1 = if (count > 1) e.getX(1) else x0
+        val y1 = if (count > 1) e.getY(1) else y0
+        shell.post { shell.onTouch(action, count, x0, y0, x1, y1) }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val code = event.keyCode
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val up = event.action == KeyEvent.ACTION_UP
+        val alphabetic = event.device?.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        when (code) {
+            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_DPAD_CENTER,
+            KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R2 -> {
+                if (down && event.repeatCount == 0) shell.post { shell.button(true) }
+                if (up) shell.post { shell.button(false) }
                 return true
             }
-            KeyEvent.KEYCODE_BACK,
-            KeyEvent.KEYCODE_BUTTON_B -> {
-                renderer.focusedPanel?.web?.goBack()
+            KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_BUTTON_Y -> {
+                // ضغطة = القائمة، ضغطة طويلة = توسيط المنظر
+                if (down && event.repeatCount == 0) volUpLong = false
+                if (down && event.repeatCount >= 8 && !volUpLong) {
+                    volUpLong = true
+                    recenter()
+                }
+                if (up && !volUpLong) shell.post { shell.toggleHome() }
                 return true
             }
-            KeyEvent.KEYCODE_VOLUME_UP,
-            KeyEvent.KEYCODE_BUTTON_Y -> {
-                headTracker.recenter()
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_BUTTON_B -> {
+                if (up) shell.focusedWeb?.goBack()
                 return true
             }
-            // تبديل بين الغرفة الحقيقية والخلفية السوداء
-            KeyEvent.KEYCODE_BUTTON_X,
-            KeyEvent.KEYCODE_MENU -> {
-                renderer.passthroughEnabled = !renderer.passthroughEnabled
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_UP -> {
-                renderer.focusedPanel?.web?.scrollBy(-0.25f)
-                return true
-            }
-            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                renderer.focusedPanel?.web?.scrollBy(0.25f)
+            KeyEvent.KEYCODE_ENTER -> if (!alphabetic) {
+                if (down && event.repeatCount == 0) shell.post { shell.button(true) }
+                if (up) shell.post { shell.button(false) }
                 return true
             }
         }
-        return super.onKeyDown(keyCode, event)
+        val web = shell.focusedWeb
+        if (alphabetic && web != null) {
+            web.forwardKey(KeyEvent(event))
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    // ---------- Shell.Host ----------
+
+    override fun createWindowUi(app: AppInfo, desktop: Boolean, url: String, onReady: (AppWindow) -> Unit) {
+        val holder = arrayOfNulls<AppWindow>(1)
+        fun act(c: Int) { holder[0]?.let { w -> shell.post { shell.chrome(w, c) } } }
+        val chromeUi = ChromeUi(uiCtx, object : ChromeActions {
+            override fun back() = act(Shell.C_BACK)
+            override fun forward() = act(Shell.C_FORWARD)
+            override fun reload() = act(Shell.C_RELOAD)
+            override fun smaller() = act(Shell.C_SMALLER)
+            override fun bigger() = act(Shell.C_BIGGER)
+            override fun keyboard() = act(Shell.C_KEYBOARD)
+            override fun rotate() = act(Shell.C_ROTATE)
+            override fun close() = act(Shell.C_CLOSE)
+        })
+        val panel = addPanel(chromeUi.root, ChromeUi.W_DP, ChromeUi.H_DP)
+        val w = AppWindow(app, WebWindow(this, url, desktop), chromeUi, panel)
+        holder[0] = w
+        onReady(w)
+    }
+
+    override fun destroyWindowUi(w: AppWindow) {
+        uiPanels.remove(w.chrome)
+        offscreen.removeView(w.chromeUi.root)
+        w.web.release()
+    }
+
+    override fun attachWeb(w: AppWindow) = w.web.attach()
+
+    override fun requestRender() = Unit
+
+    private fun restoreWindows() {
+        val json = settings.windowsJson
+        if (json.isBlank()) return
+        try {
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val app = AppCatalog.byId(o.optString("app")) ?: continue
+                createWindowUi(app, o.optBoolean("desktop", app.desktop), o.optString("url", app.url)) { w ->
+                    val y = o.optDouble("yaw", 0.0).toFloat()
+                    val p = o.optDouble("pitch", 0.0).toFloat()
+                    val d = o.optDouble("dist", settings.distance.toDouble()).toFloat()
+                    val s = o.optDouble("scale", 1.0).toFloat()
+                    shell.post { shell.addWindow(w, y, p, d, s) }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "استرجاع النوافذ: ${e.message}")
+        }
+    }
+
+    // ---------- HomeActions ----------
+
+    override fun openApp(app: AppInfo) {
+        createWindowUi(app, app.desktop, app.url) { w -> shell.post { shell.addWindow(w, null, null, null, null) } }
+    }
+
+    override fun exitApp() {
+        shell.post { shell.save() }
+        main.postDelayed({ finishAndRemoveTask() }, 150)
+    }
+
+    override fun zoom(factor: Float) = shell.post { shell.zoom(factor) }
+
+    override fun arrangeInFront() = shell.post { shell.arrangeInFront() }
+
+    override fun setEnvironment(id: String) {
+        settings.environment = id
+        settings.save()
+        audio.setEnvironment(id)
+        updateCameraWanted()
+    }
+
+    override fun settingsChanged(cameraRestart: Boolean) {
+        settings.save()
+        audio.volume = settings.ambientVolume
+        if (settings.distance != lastDistance) {
+            lastDistance = settings.distance
+            shell.post { shell.applyDistance() }
+        }
+        if (cameraRestart) {
+            camera.useWide = settings.wideCamera
+            camera.setWanted(false)
+        }
+        updateCameraWanted()
+    }
+
+    override fun setStereo(on: Boolean) {
+        settings.stereo = on
+        settings.save()
+        home.refreshMode()
+    }
+
+    override fun recenter() {
+        head.recenter()
+        shell.post { shell.showHome() }
+    }
+
+    override fun lensChanged() {
+        lens.save(this)
+        renderer.lensDirty = true
+    }
+
+    override fun hideHome() = shell.post { shell.home.visible = false }
+
+    // ---------- KeyboardActions ----------
+
+    override fun text(s: String) { shell.focusedWeb?.insertText(s) }
+    override fun key(code: Int) { shell.focusedWeb?.key(code) }
+    override fun hideKeyboard() = shell.post { shell.hideKeyboard() }
+
+    // ---------- أوامر الاختبار الآلي ----------
+
+    /**
+     * مثال: adb shell am start -n com.fadaa.vr/.MainActivity --es cmd "mono;open:youtube"
+     * نستخدمها بالمحاكي حتى نصوّر كل حالة ونتأكد منها قبل ما توصل للموبايل.
+     */
+    private fun runCommands(cmds: String) {
+        for (c in cmds.split(";").map { it.trim() }.filter { it.isNotEmpty() }) {
+            val (k, v) = if (":" in c) c.substringBefore(":") to c.substringAfter(":") else c to ""
+            when (k) {
+                "mono" -> setStereo(false)
+                "stereo" -> setStereo(true)
+                "fixedpose" -> head.fixedPose = true
+                "open" -> AppCatalog.byId(v)?.let { openApp(it) }
+                "env" -> { setEnvironment(v); home.refreshEnv() }
+                "home" -> shell.post { if (v == "hide") shell.home.visible = false else shell.showHome() }
+                "tab" -> home.showTab(
+                    when (v) {
+                        "env" -> HomeUi.TAB_ENV; "screens" -> HomeUi.TAB_SCREENS
+                        "controls" -> HomeUi.TAB_CONTROLS; "mode" -> HomeUi.TAB_MODE
+                        else -> HomeUi.TAB_APPS
+                    }
+                )
+                "arrange" -> arrangeInFront()
+                "scale" -> v.toFloatOrNull()?.let { f -> shell.post { shell.focused?.scale = f } }
+                "kb" -> shell.post { shell.focused?.let { shell.chrome(it, Shell.C_KEYBOARD) } }
+                "closeall" -> shell.post { for (w in shell.windows.toList()) shell.closeWindow(w) }
+                "handtest" -> shell.post {
+                    // يد وهمية بنص الصورة: نتأكد إن المؤشر ينرسم بمكانه
+                    hands.injectForTest(v.toFloatOrNull() ?: 0.5f)
+                }
+            }
+        }
     }
 
     private fun goImmersive() {
@@ -172,5 +461,10 @@ class MainActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                 or View.SYSTEM_UI_FLAG_FULLSCREEN
             )
+    }
+
+    companion object {
+        private const val TAG = "Fadaa"
+        private const val REQ_CAMERA = 7
     }
 }

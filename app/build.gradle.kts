@@ -11,8 +11,8 @@ android {
         applicationId = "com.fadaa.vr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     buildTypes {
@@ -28,9 +28,13 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    androidResources {
+        // نموذج اليد وصور البيئات تنقرأ مباشرة، ما نحتاج نضغطها
+        noCompress += listOf("task", "jpg")
+    }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    // تتبع اليد: نموذج Google MediaPipe يشتغل على الموبايل بدون إنترنت
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
 }
