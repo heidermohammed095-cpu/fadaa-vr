@@ -402,11 +402,19 @@ class Renderer(
         cursor.update(invHead)
         val handle = h != null && (h.type == Shell.T_GRAB || h.type == Shell.T_HOME_GRAB ||
             h.type == Shell.T_CORNER_L || h.type == Shell.T_CORNER_R)
-        val (cr, cg, cb) = if (handle || p.mode == Shell.M_MOVE || p.mode == Shell.M_RESIZE || p.mode == Shell.M_TWOHAND)
-            Triple(0.35f, 0.62f, 1f) else Triple(1f, 1f, 1f)
+        // لون المؤشر يقول أي حركة شايفها: سبابة أزرق، وسطى أخضر، ثلاث برتقالي، قبضة بنفسجي
+        val pose = if (hand && p.lm != null) p.rec.pose else HandPose.OPEN
+        val (cr, cg, cb) = when {
+            pose == HandPose.TI -> Triple(0.35f, 0.62f, 1f)
+            pose == HandPose.TM -> Triple(0.30f, 0.85f, 0.45f)
+            pose == HandPose.TRI -> Triple(1f, 0.62f, 0.2f)
+            pose == HandPose.FIST -> Triple(0.72f, 0.45f, 1f)
+            handle || p.mode == Shell.M_MOVE || p.mode == Shell.M_RESIZE || p.mode == Shell.M_TWOHAND -> Triple(0.35f, 0.62f, 1f)
+            else -> Triple(1f, 1f, 1f)
+        }
         val alpha = if (h != null || p.pressed) 1f else 0.5f
         val progress = if (p.holdProgress > 0f) p.holdProgress else p.dwellProgress
-        if (p.pressed && progress <= 0f) {
+        if ((p.pressed || pose != HandPose.OPEN) && progress <= 0f) {
             drawShape(cursor, 2, cr, cg, cb, 0.95f)
         } else {
             drawShape(cursor, 1, cr, cg, cb, alpha, progress = progress)
@@ -425,12 +433,17 @@ class Renderer(
             val u = lm[k * 2]; val v = lm[k * 2 + 1]
             val ray = Ray.fromEye(invHead, (2f * u - 1f) * tanH, -(2f * v - 1f) * tanV, -1f)
             dot.yaw = ray.yawDeg; dot.pitch = ray.pitchDeg; dot.dist = depth
-            val tip = k == 4 || k == 8
-            val sz = depth * (if (tip) 0.013f else 0.008f)
+            // أطراف الأصابع المستخدمة بالحركات ملوّنة: إبهام أبيض، سبابة أزرق، وسطى أخضر
+            val tip = k == 4 || k == 8 || k == 12
+            val sz = depth * (if (tip) 0.014f else 0.008f)
             dot.width = sz; dot.height = sz
             dot.update(invHead)
-            if (tip) drawShape(dot, 2, 0.35f, 0.62f, 1f, 0.95f)
-            else drawShape(dot, 2, 1f, 1f, 1f, 0.8f)
+            when (k) {
+                8 -> drawShape(dot, 2, 0.35f, 0.62f, 1f, 0.95f)
+                12 -> drawShape(dot, 2, 0.30f, 0.85f, 0.45f, 0.95f)
+                4 -> drawShape(dot, 2, 1f, 1f, 1f, 1f)
+                else -> drawShape(dot, 2, 1f, 1f, 1f, 0.7f)
+            }
         }
     }
 

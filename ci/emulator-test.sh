@@ -1,5 +1,5 @@
 #!/bin/bash
-# يشغّل التطبيق على محاكي، يجرّب كل الحركات بيد وهمية، ويصوّر.
+# يشغّل التطبيق على محاكي، يجرّب كل حركات الأصابع بيد وهمية كاملة، ويصوّر.
 set -x
 mkdir -p shots
 APK=$(ls apk/*.apk | head -1)
@@ -11,27 +11,27 @@ cmd()  { adb shell "am start -n $PKG --es cmd 'fixedpose;$1'" >/dev/null 2>&1; }
 shot() { sleep "$2"; adb exec-out screencap -p > "shots/$1.png"; }
 
 adb shell "am start -n $PKG --es cmd 'fixedpose;mono;env:room'"
-shot 01_tutorial_first_run 30
-cmd "tutorial:off";               shot 02_home 6
-cmd "tab:apps;open:youtube";      shot 03_youtube 25
-cmd "hand:drag";                  shot 04_drag_mid 1.6
-                                  shot 05_drag_after 2.5
-cmd "hand:resize";                shot 06_resize_mid 1.6
-                                  shot 07_resize_after 2.5
-cmd "hand:hold";                  shot 08_hold_progress 1.0
-                                  shot 09_hold_moving 1.2
-                                  shot 10_hold_after 2.5
-cmd "hand:twohand";               shot 11_twohand_mid 1.8
-                                  shot 12_twohand_after 2.5
-cmd "kb";                         shot 13_keyboard 5
-cmd "env:campfire";               shot 14_campfire 8
-cmd "tutorial";                   shot 15_tutorial_again 5
-cmd "tutorial:off;stereo";        shot 16_stereo 8
+shot 01_tutorial 30
+cmd "tutorial:off";        shot 02_home 6
+cmd "open:youtube";        shot 03_youtube 25
+cmd "g:click";             shot 04_click 3
+cmd "g:resize";            shot 05_resize_mid 1.6
+                           shot 06_resize_after 2.5
+cmd "g:move";              shot 07_move_mid 1.6
+                           shot 08_move_after 2.5
+cmd "g:scroll";            shot 09_scroll_mid 1.6
+                           shot 10_scroll_after 2.5
+cmd "g:fist";              shot 11_fist_menu 3
+cmd "g:fist";              shot 12_fist_again 3
+cmd "g:close";             shot 13_closed 3
+cmd "g:reopen";            shot 14_reopened 6
+cmd "tab:controls;home:show"; shot 15_controls_tab 5
+cmd "stereo";              shot 16_stereo 8
 
 adb logcat -d -v time > shots/logcat_full.txt
 grep -E "Fadaa|AndroidRuntime|FATAL|shader|GLSL|link" shots/logcat_full.txt > shots/logcat_app.txt || true
 adb shell pidof com.fadaa.vr > shots/pid.txt || echo "DEAD" > shots/pid.txt
 set +x
 echo '===== PID'; cat shots/pid.txt
-echo '===== SHELL'; grep FadaaShell shots/logcat_app.txt
+echo '===== GESTURES'; grep -E "FadaaShell|FadaaGesture" shots/logcat_app.txt
 exit 0

@@ -447,6 +447,13 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
     override fun onHandSeen() { main.post { tutorialUi.event(TutorialUi.W_HAND) } }
     override fun onPinch() = Unit
     override fun onMoved() { main.post { tutorialUi.event(TutorialUi.W_MOVE) } }
+    override fun onScrolled() { main.post { tutorialUi.event(TutorialUi.W_SCROLL) } }
+    override fun onFist() { main.post { tutorialUi.event(TutorialUi.W_FIST) } }
+    override fun recenterView() { head.recenter() }
+    override fun reopen(c: Closed) {
+        val app = AppCatalog.byId(c.appId) ?: return
+        createWindowUi(app, c.desktop, c.url) { w -> shell.post { shell.addWindow(w, c.yaw, c.pitch, c.dist, c.scale) } }
+    }
     override fun onResized() { main.post { tutorialUi.event(TutorialUi.W_RESIZE) } }
 
     override fun setTip(text: String) { tipUi.set(text) }
@@ -485,6 +492,11 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
                 "kb" -> shell.post { shell.focused?.let { shell.chrome(it, Shell.C_KEYBOARD) } }
                 "closeall" -> shell.post { for (w in shell.windows.toList()) shell.closeWindow(w) }
                 "tutorial" -> if (v == "off") tutorialDone() else showTutorial()
+                "g" -> shell.post {
+                    // حركة يد وهمية كاملة: click / close / reopen / resize / move / scroll / fist
+                    val script = shell.gestureScript(v)
+                    if (script.isNotEmpty()) hands.injectScript(script)
+                }
                 "hand" -> shell.post {
                     // حركة يد وهمية: drag / resize / hold / twohand
                     val script = shell.testScript(v)

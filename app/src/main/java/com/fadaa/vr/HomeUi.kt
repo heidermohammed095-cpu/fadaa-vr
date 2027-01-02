@@ -298,17 +298,20 @@ class HomeUi(
     private fun buildControls(): View {
         val c = Ui.card(ctx)
         c.addView(Ui.text(ctx, "أوضاع التحكم", 22f, Ui.WHITE, bold = true).apply { setPadding(0, 0, 0, Ui.px(6)) })
-        c.addView(Ui.switchRow(ctx, "تتبع اليد", "مد يدك قدّام الكاميرا، واقرص الإبهام ويّا السبابة حتى تضغط أو تسحب", settings.handTracking) {
+        c.addView(Ui.switchRow(ctx, "تتبع اليد", null, settings.handTracking) {
             settings.handTracking = it; actions.settingsChanged()
         })
-        c.addView(Ui.switchRow(ctx, "النظر والزر", "النقطة بنص نظرك، والضغط بزر الصوت أو زر النظارة أو لمس الشاشة", settings.gazeControl) {
+        c.addView(Ui.switchRow(ctx, "النظر والزر", null, settings.gazeControl) {
             settings.gazeControl = it; actions.settingsChanged()
         })
-        c.addView(Ui.switchRow(ctx, "الضغط بالتحديق", "إذا باوعت على زر ثانية وحدة ينضغط لحاله", settings.dwellClick) {
+        c.addView(Ui.switchRow(ctx, "الضغط بالتحديق", null, settings.dwellClick) {
             settings.dwellClick = it; actions.settingsChanged()
         })
-        c.addView(Ui.switchRow(ctx, "الكاميرا العريضة", "الغرفة تملأ نظرك أكثر (إذا الموبايل يدعمها)", settings.wideCamera) {
+        c.addView(Ui.switchRow(ctx, "الكاميرا العريضة", null, settings.wideCamera) {
             settings.wideCamera = it; actions.settingsChanged(cameraRestart = true)
+        })
+        c.addView(Ui.text(ctx, GESTURES, 13f, 0xE6FFFFFF.toInt()).apply {
+            setPadding(0, Ui.px(8), 0, 0); setLineSpacing(0f, 1.25f)
         })
         val st = Ui.text(ctx, "", 13f, Ui.DIM).apply { setPadding(0, Ui.px(8), 0, 0) }
         handStatus = st
@@ -372,6 +375,11 @@ class HomeUi(
     }
 
     companion object {
+        const val GESTURES =
+            "إبهام+سبابة:  مرة إغلاق · مرتين ضغطة · اثبت تكبير\n" +
+            "إبهام+وسطى:  مرة رجوع · مرتين ترجيع نافذة · اثبت تحريك\n" +
+            "الثلاثة:  مرة تحديث · مرتين كيبورد · اثبت تمرير\n" +
+            "قبضة:  مرة القائمة · مرتين رتّب أمامي · اثبت توسيط"
         const val W_DP = 740
         const val H_DP = 500
         const val TAB_APPS = 0

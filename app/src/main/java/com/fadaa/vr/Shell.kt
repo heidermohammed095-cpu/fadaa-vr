@@ -87,6 +87,10 @@ class Hit(
     val ly: Float,
 )
 
+/** نافذة انغلقت — نحفظها حتى "إبهام + وسطى مرتين" يرجّعها. */
+class Closed(val appId: String, val url: String, val yaw: Float, val pitch: Float,
+             val dist: Float, val scale: Float, val desktop: Boolean)
+
 /** مؤشر واحد: يد، أو نظرة، أو إصبع على الشاشة. */
 class Pointer(val kind: Int) {
     var active = false
@@ -110,7 +114,14 @@ class Pointer(val kind: Int) {
     /** تقدّم "اثبت حتى تمسك النافذة" من 0 إلى 1. */
     var holdProgress = 0f
 
-    // اليد
+    // اليد: مميّز الحركات وحالة الضغط المستمر
+    val rec = GestureRecognizer()
+    var holdHit: Hit? = null
+    var holdS0 = 1f
+    var holdWin: AppWindow? = null
+    var holdHome = false
+    var flash = ""
+    var flashUntil = 0L
     var pinch = 1f
     var lm: FloatArray? = null
     var onFrames = 0
@@ -142,12 +153,16 @@ class Shell(
         fun onPinch()
         fun onMoved()
         fun onResized()
+        fun onScrolled()
+        fun onFist()
     }
     var listener: Listener? = null
 
     /** اللي يحتاجه المنطق من النشاط — على خيط الواجهة. */
     interface Host {
         fun setTip(text: String)
+        fun recenterView()
+        fun reopen(c: Closed)
         fun createWindowUi(app: AppInfo, desktop: Boolean, url: String, onReady: (AppWindow) -> Unit)
         fun destroyWindowUi(w: AppWindow)
         fun attachWeb(w: AppWindow)
@@ -241,8 +256,18 @@ class Shell(
         save()
     }
 
+    private val closedStack = ArrayList<Closed>()
+
+    fun reopenLast(): Boolean {
+        val c = closedStack.removeLastOrNull() ?: return false
+        ui.post { host.reopen(c) }
+        return true
+    }
+
     fun closeWindow(w: AppWindow) {
         if (w.closed) return
+        closedStack.add(Closed(w.app.id, w.web.url, w.yaw, w.pitch, w.dist, w.scale, w.web.desktop))
+        if (closedStack.size > 10) closedStack.removeAt(0)
         w.closed = true
         windows.remove(w)
         if (focused === w) setFocus(windows.lastOrNull())
@@ -796,21 +821,26 @@ class Shell(
             var bi = -1; var bd = 0.25f
             for ((i, s) in samples.withIndex()) {
                 if (used[i]) continue
-                val d = hypot(s.u - p.u, s.v - p.v)
+                val su = s.lm?.get(16) ?: s.u
+                val sv = s.lm?.get(17) ?: s.v
+                val d = hypot(su - p.u, sv - p.v)
                 if (d < bd) { bd = d; bi = i }
             }
             if (bi >= 0) { used[bi] = true; feedHand(p, samples[bi], camTanH, camTanV, passScale, now) }
             else if (now - p.lastSeen > 220) {
                 if (p.pressed) release(p, p.ray, now)
+                p.rec.lost(sinkFor(p))
                 p.active = false; p.hover = null
                 p.fu.reset(); p.fv.reset()
             }
         }
+        for (p in handP) p.rec.tick(now, sinkFor(p))
         for ((i, s) in samples.withIndex()) {
             if (used[i]) continue
             val p = handP.firstOrNull { !it.active } ?: break
             p.active = true
             p.onFrames = 0
+            p.rec.reset()
             p.fu.reset(); p.fv.reset()
             listener?.onHandSeen()
             feedHand(p, s, camTanH, camTanV, passScale, now)
@@ -839,7 +869,30 @@ class Shell(
         var text = ""
         var at: Hit? = null
         var atRay: Ray? = null
-        for (p in listOf(handP[0], handP[1], gazeP, touchP)) {
+        val nowT = SystemClock.uptimeMillis()
+        for (p in handP) {
+            if (!p.active || p.lm == null) continue
+            val rec = p.rec
+            val t = when {
+                nowT < p.flashUntil -> p.flash
+                rec.holding && rec.pose == HandPose.TI -> "ارفع يدك = أكبر، نزّلها = أصغر"
+                rec.holding && rec.pose == HandPose.TM -> "تتحرك ويّا يدك — افتح أصابعك حتى تتركها"
+                rec.holding && rec.pose == HandPose.TRI -> "حرّك يدك فوق وجوّه = تمرير"
+                rec.pendingTap == HandPose.TI -> "مرة… (مرة ثانية = ضغطة)"
+                rec.pendingTap == HandPose.TM -> "مرة… (مرة ثانية = ترجيع نافذة)"
+                rec.pendingTap == HandPose.FIST -> "قبضة… (مرة ثانية = رتّب أمامي)"
+                rec.pendingTap == HandPose.TRI -> "مرة… (مرة ثانية = كيبورد)"
+                else -> ""
+            }
+            if (t.isNotEmpty()) {
+                text = t
+                val r = p.ray
+                at = p.hover ?: r?.let { Hit(T_PANEL, 1.2f, 0f, 0f, null, null, home, 0f, 0f) }
+                atRay = r
+                break
+            }
+        }
+        if (text.isEmpty()) for (p in listOf(gazeP, touchP)) {
             if (!p.active && !p.pressed) continue
             val h = (if (p.pressed) p.cap else p.hover) ?: continue
             val t = when {
@@ -886,6 +939,34 @@ class Shell(
         return worldToCam(o[0], o[1], o[2])
     }
 
+    /**
+     * حركات بيد وهمية كاملة (21 مفصل) حسب الجدول:
+     * click, close, reopen, resize, move, scroll, fist
+     */
+    fun gestureScript(kind: String): List<List<HandSample>> {
+        val w = focused ?: windows.lastOrNull()
+        val target = (if (w != null) worldOf(w.content) else worldOf(home)) ?: floatArrayOf(0.5f, 0.5f)
+        val u = target[0]; val v = target[1]
+        val out = ArrayList<List<HandSample>>()
+        fun f(pose: HandPose, n: Int, du: Float = 0f, dv: Float = 0f, fromU: Float = u, fromV: Float = v) {
+            for (i in 0 until n) {
+                val k = if (n > 1) i / (n - 1f) else 0f
+                val cu = fromU + du * k; val cv = fromV + dv * k
+                out.add(listOf(HandSample(cu, cv, 1f, HandSynth.make(cu, cv, pose))))
+            }
+        }
+        when (kind) {
+            "click" -> { f(HandPose.OPEN, 12); f(HandPose.TI, 4); f(HandPose.OPEN, 4); f(HandPose.TI, 4); f(HandPose.OPEN, 20) }
+            "close" -> { f(HandPose.OPEN, 12); f(HandPose.TI, 4); f(HandPose.OPEN, 30) }
+            "reopen" -> { f(HandPose.OPEN, 12); f(HandPose.TM, 4); f(HandPose.OPEN, 4); f(HandPose.TM, 4); f(HandPose.OPEN, 20) }
+            "resize" -> { f(HandPose.OPEN, 12); f(HandPose.TI, 15); f(HandPose.TI, 40, 0f, -0.18f); f(HandPose.OPEN, 12, fromV = v - 0.18f) }
+            "move" -> { f(HandPose.OPEN, 12); f(HandPose.TM, 15); f(HandPose.TM, 40, -0.18f, 0f); f(HandPose.OPEN, 12, fromU = u - 0.18f) }
+            "scroll" -> { f(HandPose.OPEN, 12); f(HandPose.TRI, 15); f(HandPose.TRI, 35, 0f, -0.12f); f(HandPose.OPEN, 12, fromV = v - 0.12f) }
+            "fist" -> { f(HandPose.OPEN, 12); f(HandPose.FIST, 5); f(HandPose.OPEN, 30) }
+        }
+        return out
+    }
+
     /** يبني حركة يد وهمية: سحب الخط، سحب الزاوية، مسك مطوّل، أو يدين. */
     fun testScript(kind: String): List<List<HandSample>> {
         val w = focused ?: windows.lastOrNull() ?: return emptyList()
@@ -928,27 +1009,170 @@ class Shell(
 
     private fun feedHand(p: Pointer, s: HandSample, tanH: Float, tanV: Float, scale: Float, now: Long) {
         p.lastSeen = now
-        p.u = p.fu.filter(s.u, now)
-        p.v = p.fv.filter(s.v, now)
-        p.pinch = s.pinch
-        p.lm = s.lm
-        val sc = if (stereo) scale else 1f
-        val r = Ray.fromEye(invHead, (2f * p.u - 1f) * tanH * sc, -(2f * p.v - 1f) * tanV * sc, -1f)
-        p.ray = r
-        if (!p.pressed) {
-            // إطارين متتاليين قارص = ضغطة. يمنع ضغطات وهمية من إطار واحد غلط
-            p.onFrames = if (s.pinch < PINCH_ON) p.onFrames + 1 else 0
-            if (p.onFrames >= 2) {
-                p.onFrames = 0
-                press(p, r, now)
-                listener?.onPinch()
-            }
-        } else if (s.pinch > PINCH_OFF) {
-            release(p, r, now)
+        val lm = s.lm
+        if (lm == null) {
+            // يد بدون مفاصل (اختبار قديم): نقطة بس
+            p.u = s.u; p.v = s.v; p.pinch = 1f; p.lm = null
         } else {
-            drag(p, r, now)
+            p.lm = lm
+            p.rec.update(lm, 16f / 9f, now, sinkFor(p))
+            p.u = p.rec.cursorU
+            p.v = p.rec.cursorV
+            p.pinch = p.rec.closeness
         }
-        p.hover = if (p.pressed) p.cap else raycast(r)
+        val r = camRay(p.u, p.v)
+        p.ray = r
+        p.hover = p.holdHit ?: raycast(r)
+    }
+
+    fun camRay(u: Float, v: Float): Ray {
+        val sc = camScale
+        return Ray.fromEye(invHead, (2f * u - 1f) * camTanH * sc, -(2f * v - 1f) * camTanV * sc, -1f)
+    }
+
+    // ---------- أفعال الحركات ----------
+
+    private val sinks = HashMap<Pointer, GestureSink>()
+    private fun sinkFor(p: Pointer): GestureSink = sinks.getOrPut(p) { HandActions(p) }
+
+    private fun flash(p: Pointer, text: String) {
+        p.flash = text
+        p.flashUntil = SystemClock.uptimeMillis() + 1300
+        android.util.Log.i("FadaaGesture", text)
+    }
+
+    /** ضغطة حقيقية (نزول + صعود) بمكان المؤشر. */
+    private fun clickAt(h: Hit) {
+        when (h.type) {
+            T_CONTENT -> { h.win!!.web.touch(MotionEvent.ACTION_DOWN, h.u, h.v); h.win.web.touch(MotionEvent.ACTION_UP, h.u, h.v) }
+            T_PANEL -> { panelTouch(h.panel!!, MotionEvent.ACTION_DOWN, h.u, h.v); panelTouch(h.panel, MotionEvent.ACTION_UP, h.u, h.v) }
+        }
+    }
+
+    private inner class HandActions(val p: Pointer) : GestureSink {
+        private fun target(u: Float, v: Float): Hit? = raycast(camRay(u, v))
+        private fun targetWin(h: Hit?): AppWindow? = h?.win ?: focused
+
+        override fun onFirstTap(pose: HandPose, u: Float, v: Float): Boolean {
+            // الكيبورد: نقرة وحدة تكفي للحرف، حتى الكتابة ما تصير بطيئة
+            if (pose == HandPose.TI) {
+                val h = target(u, v)
+                if (h != null && h.panel === kbPanel) { clickAt(h); flash(p, "حرف ✓"); return true }
+            }
+            return false
+        }
+
+        override fun onTap(pose: HandPose, count: Int, u: Float, v: Float) {
+            val h = target(u, v)
+            when (pose) {
+                HandPose.TI -> if (count >= 2) {
+                    if (h != null) { clickAt(h); h.win?.let { setFocus(it) }; flash(p, "ضغطة ✓"); listener?.onPinch() }
+                } else {
+                    when {
+                        h?.win != null -> { closeWindow(h.win); flash(p, "انغلقت — إبهام ووسطى مرتين ترجّعها") }
+                        h?.panel === homePanel -> { home.visible = false; flash(p, "سكّرت القائمة") }
+                        h?.panel === kbPanel -> hideKeyboard()
+                        else -> flash(p, "مرة = إغلاق، مرتين = ضغطة")
+                    }
+                }
+                HandPose.TM -> if (count >= 2) {
+                    flash(p, if (reopenLast()) "رجّعت آخر نافذة ✓" else "ماكو نافذة مغلقة")
+                } else {
+                    targetWin(h)?.let { it.web.goBack(); flash(p, "رجوع ✓") }
+                }
+                HandPose.TRI -> {
+                    val w = targetWin(h) ?: return
+                    if (count >= 2) { chrome(w, C_KEYBOARD); flash(p, "الكيبورد") }
+                    else { w.web.reload(); flash(p, "تحديث ✓") }
+                }
+                HandPose.FIST -> if (count >= 2) {
+                    arrangeInFront(); flash(p, "رتّبتها أمامك ✓")
+                } else {
+                    toggleHome(); flash(p, if (home.visible) "القائمة" else "سكّرت القائمة"); listener?.onFist()
+                }
+                HandPose.OPEN -> Unit
+            }
+        }
+
+        override fun onHoldStart(pose: HandPose, u: Float, v: Float) {
+            val r = camRay(u, v)
+            val h = raycast(r)
+            p.holdHit = h
+            p.holdWin = null; p.holdHome = false
+            when (pose) {
+                HandPose.TI -> {
+                    val w = targetWin(h) ?: return
+                    p.holdWin = w; p.holdS0 = w.scale; setFocus(w)
+                    p.mode = M_RESIZE
+                }
+                HandPose.TM -> {
+                    if (h?.panel === homePanel || h?.type == T_HOME_GRAB) {
+                        p.holdHome = true
+                        p.offYaw = Geo.wrapDeg(home.yaw - r.yawDeg); p.offPitch = home.pitch - r.pitchDeg
+                    } else {
+                        val w = targetWin(h) ?: return
+                        p.holdWin = w; setFocus(w)
+                        p.offYaw = Geo.wrapDeg(w.yaw - r.yawDeg); p.offPitch = w.pitch - r.pitchDeg
+                    }
+                    p.mode = M_MOVE
+                }
+                HandPose.TRI -> {
+                    // تمرير: نضغط بمكان المؤشر ونسحب — مثل إصبعك على الشاشة
+                    if (h != null && (h.type == T_CONTENT || h.type == T_PANEL)) {
+                        p.cap = h; p.downU = h.u; p.downV = h.v
+                        send(h, MotionEvent.ACTION_DOWN, h.u, h.v)
+                        p.mode = M_CONTENT
+                    }
+                }
+                HandPose.FIST -> { ui.post { host.recenterView() }; flash(p, "توسيط المنظر ✓") }
+                HandPose.OPEN -> Unit
+            }
+        }
+
+        override fun onHoldMove(pose: HandPose, du: Float, dv: Float) {
+            when (pose) {
+                HandPose.TI -> {
+                    // ارفع يدك = أكبر، نزّلها = أصغر (ثلث الصورة = ضعف الحجم)
+                    val w = p.holdWin ?: return
+                    w.scale = (p.holdS0 * kotlin.math.exp(-dv * 2.3f)).coerceIn(0.35f, 3f)
+                }
+                HandPose.TM -> {
+                    val r = p.ray ?: return
+                    if (p.holdHome) {
+                        home.yaw = r.yawDeg + p.offYaw; home.pitch = (r.pitchDeg + p.offPitch).coerceIn(-65f, 65f)
+                    } else {
+                        val w = p.holdWin ?: return
+                        w.yaw = r.yawDeg + p.offYaw; w.pitch = (r.pitchDeg + p.offPitch).coerceIn(-65f, 65f)
+                    }
+                }
+                HandPose.TRI -> {
+                    val h = p.cap ?: return
+                    // نضخّم الحركة حتى التمرير ما يحتاج تحريك يد كبير
+                    val pr = h.placed.project(camRay(p.u + du * 1.5f, p.v + dv * 2.5f)) ?: return
+                    send(h, MotionEvent.ACTION_MOVE, pr.u, pr.v)
+                }
+                else -> Unit
+            }
+        }
+
+        override fun onHoldEnd(pose: HandPose) {
+            when (pose) {
+                HandPose.TI -> if (p.holdWin != null) { save(); listener?.onResized(); logWin("تكبير بالسبابة", p.holdWin) }
+                HandPose.TM -> { save(); listener?.onMoved(); logWin("تحريك بالوسطى", p.holdWin) }
+                HandPose.TRI -> {
+                    val h = p.cap
+                    if (h != null) {
+                        val pr = h.placed.project(p.ray ?: camRay(p.u, p.v))
+                        send(h, MotionEvent.ACTION_UP, pr?.u ?: p.downU, pr?.v ?: p.downV)
+                        listener?.onScrolled()
+                        android.util.Log.i("FadaaGesture", "تمرير ✓")
+                    }
+                }
+                else -> Unit
+            }
+            p.holdHit = null; p.holdWin = null; p.holdHome = false
+            p.cap = null; p.mode = M_NONE
+        }
     }
 
     private fun updateDwell(now: Long) {

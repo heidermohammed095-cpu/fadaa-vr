@@ -41,18 +41,20 @@ class TutorialUi(private val ctx: Context, private val a: TutorialActions) {
     private class Step(val art: Int, val title: String, val body: String, val alt: String, val waitFor: Int)
 
     private val steps = listOf(
-        Step(StepArt.WELCOME, "أهلاً بفضاء", "دقيقة وحدة ونتعلم كل الحركات. كل خطوة تسويها بيدك.",
+        Step(StepArt.WELCOME, "أهلاً بفضاء", "كل التحكم بأصابعك: الإبهام ويّا السبابة أو الوسطى.\nمرة، مرتين، أو اضغط واثبت — كل وحدة إلها شغل.",
             "تكدر تتجاوز الشرح بأي وقت من زر \"تخطي\".", W_NONE),
-        Step(StepArt.HAND, "ارفع يدك", "ارفع يدك قدّام كاميرا الموبايل، بمسافة ذراع.\nراح تشوف نقاط بيضاء على أصابعك: معناها شايفك.",
+        Step(StepArt.HAND, "ارفع يدك", "ارفع يدك قدّام كاميرا الموبايل، بمسافة ذراع.\nراح تشوف نقاط على أصابعك: السبابة زرقاء، والوسطى خضراء.\nطرف السبابة هو المؤشر.",
             "ما تطلع النقاط؟ الإضاءة قليلة، أو النظارة مسدودة قدّام الكاميرا.", W_HAND),
-        Step(StepArt.PINCH, "القرصة = ضغطة", "قرّب الإبهام من السبابة لين يتلامسون.\nالدائرة تصغر كل ما تقرّب، وتمتلي لما تنضغط.\nجرّب: أشّر على الزر الأزرق واقرص.",
+        Step(StepArt.PINCH, "ضغطة = إبهام + سبابة مرتين", "أشّر بسبابتك على الزر الأزرق.\nالمس الإبهام بالسبابة مرتين بسرعة.\n(مرة وحدة = إغلاق، فانتبه)",
             "بدون يد: باوع على الزر واضغط زر الصوت أو المس الشاشة.", W_PINCH),
-        Step(StepArt.MOVE, "تحريك النافذة", "اقرص على الخط الأبيض تحت النافذة، وحرّك يدك.\nأو اقرص على النافذة نفسها واثبت نص ثانية.\nافتح أصابعك حتى تتركها.",
-            "فتحتلك نافذة للتجربة.", W_MOVE),
-        Step(StepArt.RESIZE, "تكبير وتصغير", "اقرص القوس بزاوية النافذة واسحب لبرّه أو لجوّه.\nأو اقرص بيدينك الثنتين على النافذة وبعّدهن.",
-            "بالشاشة: إصبعين على النافذة.", W_RESIZE),
-        Step(StepArt.DONE, "خلصت!", "القائمة: الزر الدائري تحت يسار نظرك، أو زر الصوت الفوقاني.\nتوسيط المنظر: ضغطة طويلة على زر الصوت الفوقاني.\nالشرح يرجع من زر ؟ بالقائمة.",
-            "", W_NONE),
+        Step(StepArt.RESIZE, "تكبير = إبهام + سبابة واثبت", "أشّر على النافذة، المس الإبهام بالسبابة وخليهم.\nارفع يدك = تكبر، نزّلها = تصغر. افتح أصابعك حتى تخلص.",
+            "فتحتلك نافذة للتجربة.", W_RESIZE),
+        Step(StepArt.MOVE, "تحريك = إبهام + وسطى واثبت", "المس الإبهام بالوسطى وخليهم.\nحرّك يدك: النافذة تمشي ويّاها. افتح أصابعك حتى تتركها.",
+            "إبهام + وسطى مرة = رجوع، مرتين = ترجّع آخر نافذة سكّرتها.", W_MOVE),
+        Step(StepArt.HAND, "تمرير = الثلاثة ويّا بعض", "المس الإبهام بالسبابة والوسطى سوا وخليهم.\nحرّك يدك لفوق أو لجوّه: الصفحة تتمرر.",
+            "الثلاثة مرة = تحديث، مرتين = الكيبورد.", W_SCROLL),
+        Step(StepArt.DONE, "قبضة = القائمة", "سكّر يدك قبضة مرة وافتحها: القائمة تطلع أو تختفي.\nقبضة مرتين = رتّب النوافذ أمامك. قبضة واثبت = توسيط المنظر.",
+            "الجدول الكامل موجود بتبويب التحكم بالقائمة.", W_FIST),
     )
 
     init {
@@ -123,16 +125,18 @@ class TutorialUi(private val ctx: Context, private val a: TutorialActions) {
             W_PINCH -> "بانتظار الضغطة…"
             W_MOVE -> "بانتظار ما تحرّك النافذة…"
             W_RESIZE -> "بانتظار ما تكبّر أو تصغّر…"
+            W_SCROLL -> "بانتظار ما تمرّر…"
+            W_FIST -> "بانتظار القبضة…"
             else -> ""
         }
         status.setTextColor(0xB3FFFFFF.toInt())
-        next.text = when (i) { 0 -> "ابدأ"; steps.size - 1 -> "يلا!"; else -> "التالي" }
+        next.text = when (i) { 0 -> "ابدأ"; steps.size - 1 -> "خلصت"; else -> "التالي" }
         dots.removeAllViews()
         for (k in steps.indices) {
             dots.addView(View(ctx).apply { background = Ui.circle(if (k == i) Ui.WHITE else 0x55FFFFFF) },
                 LinearLayout.LayoutParams(Ui.px(9), Ui.px(9)).apply { leftMargin = Ui.px(4); rightMargin = Ui.px(4) })
         }
-        if (s.waitFor == W_MOVE) a.tutorialOpenDemoWindow()
+        if (s.waitFor == W_RESIZE || s.waitFor == W_MOVE) a.tutorialOpenDemoWindow()
     }
 
     private fun advance() {
@@ -257,6 +261,8 @@ class TutorialUi(private val ctx: Context, private val a: TutorialActions) {
         const val W_PINCH = 2
         const val W_MOVE = 3
         const val W_RESIZE = 4
+        const val W_SCROLL = 5
+        const val W_FIST = 6
     }
 }
 
