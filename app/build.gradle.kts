@@ -37,4 +37,6 @@ android {
 dependencies {
     // تتبع اليد: نموذج Google MediaPipe يشتغل على الموبايل بدون إنترنت
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+    // تثبيت الشاشات بالغرفة: يعرف مكان الموبايل بالغرفة (مو بس اتجاهه)
+    implementation("com.google.ar:core:1.48.0")
 }

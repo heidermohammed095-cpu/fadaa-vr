@@ -26,6 +26,8 @@ class Renderer(
     private val camera: CameraSource,
     private val hands: HandTracker,
     private val pano: Panorama,
+    private val ar: ArSource,
+    private val displayRotation: Int,
     private val onGlReady: () -> Unit,
 ) : GLSurfaceView.Renderer {
 
@@ -66,6 +68,8 @@ class Renderer(
     private val tmp4 = FloatArray(4)
 
     private var lastFrame = 0L
+    private var camTanH = 0.7f
+    private var camTanV = 0.4f
     private val t0 = SystemClock.uptimeMillis()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -86,6 +90,7 @@ class Renderer(
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
 
         camera.createGl { }
+        ar.createGl()
         onGlReady()
     }
 
@@ -94,6 +99,7 @@ class Renderer(
         screenH = height
         shell.screenW = width
         shell.screenH = height
+        ar.setDisplay(displayRotation, width, height)
         rebuildTargets()
     }
 
@@ -122,15 +128,22 @@ class Renderer(
         }
         if (abs(builtScale - qualityScale) > 0.001f) rebuildTargets()
 
-        head.getHeadView(headView)
+        // ARCore إذا شغال (مكانك + اتجاهك)، وإلا حساس الدوران (اتجاهك بس)
+        val arOn = ar.running
+        val arTracking = arOn && ar.update(hands, settings.handTracking)
+        if (arTracking) ar.getView(headView) else head.getHeadView(headView)
         Matrix.invertM(invHead, 0, headView, 0)
+        shell.handMap = if (arOn && ar.mapReady) ar.imageToView else null
+        shell.handAspect = if (arOn) ar.tanH / ar.tanV else 16f / 9f
         System.arraycopy(invHead, 0, shell.invHead, 0, 16)
 
         val stereo = settings.stereo
         shell.stereo = stereo
         val aspect = screenW.toFloat() / screenH
-        val camOn = camera.isRunning && camera.hasFrame
-        shell.monoTanW = if (camOn) camera.tanHalfH else tan(Math.toRadians(36.0)).toFloat()
+        val camOn = if (arOn) ar.cornersReady else camera.isRunning && camera.hasFrame
+        camTanH = if (arOn) ar.tanH else camera.tanHalfH
+        camTanV = if (arOn) ar.tanV else camera.tanHalfV
+        shell.monoTanW = if (camOn) camTanH else tan(Math.toRadians(36.0)).toFloat()
         shell.monoTanH = shell.monoTanW / aspect
 
         // أحداث من برّه، ثم الأنسجة
@@ -143,7 +156,7 @@ class Renderer(
         shell.tipPanel.uploadIfNeeded()
         shell.tutPanel.uploadIfNeeded()
 
-        shell.updatePointers(hands.latest, camera.tanHalfH, camera.tanHalfV, settings.passScale, now)
+        shell.updatePointers(hands.latest, camTanH, camTanV, settings.passScale, now)
         shell.layout()
 
         val env = Environments.byId(settings.environment)
@@ -233,7 +246,8 @@ class Renderer(
         drawView(shell.homeBtn, shell.homeBtnPanel, 0.9f)
         if (shell.tutorial.visible) drawView(shell.tutorial, shell.tutPanel, 1f)
 
-        // 4. نقاط اليد فوق يدك الحقيقية، ثم المؤشرات والكتابة
+        // 4. يدك الحقيقية فوق النوافذ، ثم نقاط اليد والمؤشرات والكتابة
+        if (room && camOn) for (p in shell.handP) if (p.active && p.lm != null) drawHandOverlay(camMat, stereo, p)
         for (p in shell.handP) if (p.active) drawHandDots(p)
         for (p in shell.handP) if (p.active) drawPointer(p, true)
         if (shell.tip.visible) drawView(shell.tip, shell.tipPanel, 1f)
@@ -319,10 +333,10 @@ class Renderer(
      * الغرفة: لوح مثبّت بالراس على بعد 8 أمتار، بنفس زاوية رؤية
      * الكاميرا. بهالشكل الحجم حقيقي (1:1) والنوافذ تثبت بمكانها.
      */
-    private fun drawPassthrough(camMat: FloatArray, stereo: Boolean) {
+    private fun bindPass(camMat: FloatArray, stereo: Boolean) {
         val s = if (stereo) settings.passScale else 1f
-        passQuad.width = 2f * passQuad.dist * camera.tanHalfH * s
-        passQuad.height = 2f * passQuad.dist * camera.tanHalfV * s
+        passQuad.width = 2f * passQuad.dist * camTanH * s
+        passQuad.height = 2f * passQuad.dist * camTanV * s
         passQuad.update(invHead)
         pPass.use()
         Matrix.multiplyMM(mvp, 0, vp, 0, passQuad.model, 0)
@@ -330,14 +344,41 @@ class Renderer(
         GLES30.glUniformMatrix4fv(pPass.u("uTexMat"), 1, false, ident, 0)
         GLES30.glUniformMatrix4fv(pPass.u("uCamMat"), 1, false, camMat, 0)
         GLES30.glUniform1i(pPass.u("uRot"), 1) // التطبيق أفقي = ROTATION_90
+        GLES30.glUniform1i(pPass.u("uCorners"), if (ar.running) 1 else 0)
+        if (ar.running) GLES30.glUniform2fv(pPass.u("uC[0]"), 4, ar.corners, 0)
         GLES30.glUniform1f(pPass.u("uDim"), settings.roomBrightness)
-        GLES30.glUniform1f(pPass.u("uVignette"), if (stereo) 0.06f else 0.001f)
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camera.textureId)
+        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, if (ar.running) ar.textureId else camera.textureId)
         GLES30.glUniform1i(pPass.u("uTex"), 0)
+    }
+
+    /**
+     * الغرفة: لوح مثبّت بالراس على بعد 8 أمتار، بنفس زاوية رؤية
+     * الكاميرا. بهالشكل الحجم حقيقي (1:1) والنوافذ تثبت بمكانها.
+     */
+    private fun drawPassthrough(camMat: FloatArray, stereo: Boolean) {
+        bindPass(camMat, stereo)
+        GLES30.glUniform1i(pPass.u("uMask"), 0)
+        GLES30.glUniform1f(pPass.u("uVignette"), if (stereo) 0.06f else 0.001f)
         GLES30.glDisable(GLES30.GL_BLEND)
         drawMesh(pPass, passQuad)
         GLES30.glEnable(GLES30.GL_BLEND)
+    }
+
+    /** يدك الحقيقية فوق النوافذ: نعيد رسم بكسلات اليد بس من صورة الكاميرا. */
+    private val maskLm = FloatArray(42)
+    private fun drawHandOverlay(camMat: FloatArray, stereo: Boolean, p: Pointer) {
+        val lm = p.lm ?: return
+        val aspect = camTanH / camTanV
+        for (k in 0 until 21) { maskLm[k * 2] = lm[k * 2]; maskLm[k * 2 + 1] = 1f - lm[k * 2 + 1] }
+        val palm = kotlin.math.hypot((lm[0] - lm[18]) * aspect, lm[1] - lm[19])
+        bindPass(camMat, stereo)
+        GLES30.glUniform1i(pPass.u("uMask"), 1)
+        GLES30.glUniform2fv(pPass.u("uLm[0]"), 21, maskLm, 0)
+        GLES30.glUniform1f(pPass.u("uAspect"), aspect)
+        GLES30.glUniform1f(pPass.u("uRadius"), palm * 0.13f)
+        GLES30.glBlendFunc(GLES30.GL_ONE, GLES30.GL_ONE_MINUS_SRC_ALPHA)
+        drawMesh(pPass, passQuad)
     }
 
     private fun drawSky(hasPano: Boolean, proc: Int, time: Float) {
@@ -393,6 +434,7 @@ class Renderer(
         val r = p.ray ?: return
         val h = if (p.pressed) p.cap else p.hover
         val d = h?.t?.minus(0.01f) ?: if (hand) 1.1f else 2.0f
+        cursor.cx = r.ox; cursor.cy = r.oy; cursor.cz = r.oz
         cursor.yaw = r.yawDeg
         cursor.pitch = r.pitchDeg
         cursor.dist = d
@@ -433,6 +475,7 @@ class Renderer(
         for (k in 0 until 21) {
             val u = lm[k * 2]; val v = lm[k * 2 + 1]
             val ray = Ray.fromEye(invHead, (2f * u - 1f) * tanH, -(2f * v - 1f) * tanV, -1f)
+            dot.cx = ray.ox; dot.cy = ray.oy; dot.cz = ray.oz
             dot.yaw = ray.yawDeg; dot.pitch = ray.pitchDeg; dot.dist = depth
             // أطراف الأصابع المستخدمة بالحركات ملوّنة: إبهام أبيض، سبابة أزرق، وسطى أخضر
             val tip = k == 4 || k == 8 || k == 12

@@ -307,6 +307,9 @@ class HomeUi(
         c.addView(Ui.switchRow(ctx, "الضغط بالتحديق", null, settings.dwellClick) {
             settings.dwellClick = it; actions.settingsChanged()
         })
+        c.addView(Ui.switchRow(ctx, "تثبيت الشاشات بالغرفة", null, settings.useAr) {
+            settings.useAr = it; actions.settingsChanged(cameraRestart = true)
+        })
         c.addView(Ui.switchRow(ctx, "الكاميرا العريضة", null, settings.wideCamera) {
             settings.wideCamera = it; actions.settingsChanged(cameraRestart = true)
         })

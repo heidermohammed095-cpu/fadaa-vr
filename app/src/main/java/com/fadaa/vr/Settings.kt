@@ -16,6 +16,8 @@ class Settings(context: Context) {
     @Volatile var curvature = prefs.getFloat("curvature", 0.25f)
     @Volatile var passScale = prefs.getFloat("passScale", 1.0f)
     @Volatile var wideCamera = prefs.getBoolean("wideCamera", true)
+    /** تثبيت الشاشات بالغرفة بـ ARCore (يعرف مكانك مو بس اتجاهك). */
+    @Volatile var useAr = prefs.getBoolean("useAr", true)
 
     @Volatile var handTracking = prefs.getBoolean("handTracking", true)
     @Volatile var gazeControl = prefs.getBoolean("gazeControl", true)
@@ -41,6 +43,7 @@ class Settings(context: Context) {
             .putFloat("curvature", curvature)
             .putFloat("passScale", passScale)
             .putBoolean("wideCamera", wideCamera)
+            .putBoolean("useAr", useAr)
             .putBoolean("handTracking", handTracking)
             .putBoolean("gazeControl", gazeControl)
             .putBoolean("dwellClick", dwellClick)

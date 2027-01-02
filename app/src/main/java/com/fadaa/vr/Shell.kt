@@ -29,6 +29,10 @@ class AppWindow(
     var scale = 1f
     var glReady = false
     var closed = false
+    /** مكان ثابت بالغرفة تدور حوله النافذة. */
+    var cx = 0f
+    var cy = 0f
+    var cz = 0f
 
     val content = Placed()
     val bar = Placed()
@@ -48,6 +52,7 @@ class AppWindow(
         val h = baseH * scale
         for (p in arrayOf(content, bar, grab, cornerL, cornerR)) {
             p.yaw = yaw; p.pitch = pitch; p.dist = dist; p.offX = 0f; p.offZ = 0f
+            p.cx = cx; p.cy = cy; p.cz = cz
         }
         content.width = w; content.height = h; content.curve = curve; content.offY = 0f
 
@@ -246,6 +251,7 @@ class Shell(
         w.pitch = pitch ?: if (home.visible) (home.pitch + 4f) else 0f
         w.dist = dist ?: (settings.distance * (if (stereo) 1f else 0.9f))
         w.scale = scale ?: 1f
+        anchorHere(w)
         w.web.createGl { host.requestRender() }
         w.glReady = true
         windows.add(w)
@@ -298,6 +304,32 @@ class Shell(
 
     fun gazeYaw(): Float = gazeRay().yawDeg
 
+    /** مكان راسك بالغرفة (صفر إذا نتتبع الاتجاه بس). */
+    fun headX() = invHead[12]
+    fun headY() = invHead[13]
+    fun headZ() = invHead[14]
+
+    private fun anchorHere(p: Placed) { p.cx = headX(); p.cy = headY(); p.cz = headZ() }
+    private fun anchorHere(w: AppWindow) { w.cx = headX(); w.cy = headY(); w.cz = headZ() }
+
+    /**
+     * نعيد تعريف النافذة حوالين مكانك الحالي بدون ما تتحرك بالغرفة —
+     * حتى السحب يمشي طبيعي حتى لو انت مشيت من وين ما حطيتها.
+     */
+    private fun reanchor(w: AppWindow) {
+        val o = FloatArray(4)
+        w.content.worldPoint(0f, 0f, 0f, o)
+        val dx = o[0] - headX(); val dy = o[1] - headY(); val dz = o[2] - headZ()
+        val d = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.3f)
+        val r = Ray(0f, 0f, 0f, dx, dy, dz)
+        anchorHere(w)
+        w.yaw = r.yawDeg; w.pitch = r.pitchDeg; w.dist = d
+    }
+
+    /** تحويل من صورة الكاميرا لإحداثيات الشاشة (ARCore)، أو null = نفس الصورة. */
+    @Volatile var handMap: FloatArray? = null
+    @Volatile var handAspect = 16f / 9f
+
     fun gazeRay(): Ray = Ray.fromEye(invHead, 0f, 0f, -1f)
 
     // ---------- أوامر من الواجهة ----------
@@ -325,6 +357,7 @@ class Shell(
         }
         var x = center - total / 2f
         for (w in sorted) {
+            anchorHere(w)
             val aw = Geo.angularWidth(w.baseW * w.scale, d)
             w.yaw = x + aw / 2f
             w.pitch = 0f
@@ -341,6 +374,7 @@ class Shell(
     }
 
     fun showHome() {
+        anchorHere(home)
         home.yaw = gazeYaw()
         home.pitch = if (stereo) -6f else 0f
         home.dist = if (stereo) 1.25f else 1.05f
@@ -352,6 +386,7 @@ class Shell(
     fun showTutorial(on: Boolean) {
         tutorial.visible = on
         if (on) {
+            anchorHere(tutorial)
             tutorial.yaw = gazeYaw()
             tutorial.pitch = if (stereo) 2f else 0f
             tutorial.dist = if (stereo) 1.15f else 0.95f
@@ -439,6 +474,7 @@ class Shell(
         home.update(invHead)
         homeGrab.visible = home.visible
         homeGrab.yaw = home.yaw; homeGrab.pitch = home.pitch; homeGrab.dist = home.dist
+        homeGrab.cx = home.cx; homeGrab.cy = home.cy; homeGrab.cz = home.cz
         homeGrab.width = 0.12f; homeGrab.height = 0.014f
         homeGrab.offY = -home.height / 2f - 0.03f
         homeGrab.update(invHead)
@@ -447,6 +483,7 @@ class Shell(
         if (keyboard.visible && kt != null) {
             val h = kt.baseH * kt.scale
             val bottom = kt.pitch - Math.toDegrees(atan((h / 2f / kt.dist).toDouble())).toFloat()
+            keyboard.cx = kt.cx; keyboard.cy = kt.cy; keyboard.cz = kt.cz
             keyboard.yaw = kt.yaw
             val lowest = if (stereo) -58f else
                 -Math.toDegrees(atan(monoTanH.toDouble())).toFloat() * 0.45f
@@ -561,6 +598,7 @@ class Shell(
     }
 
     private fun beginMove(p: Pointer, r: Ray, w: AppWindow) {
+        reanchor(w)
         p.mode = M_MOVE
         p.offYaw = Geo.wrapDeg(w.yaw - r.yawDeg)
         p.offPitch = w.pitch - r.pitchDeg
@@ -897,6 +935,7 @@ class Shell(
         val h = at; val r = atRay
         if (text.isEmpty() || h == null || r == null) { tip.visible = false; return }
         tip.visible = true
+        tip.cx = r.ox; tip.cy = r.oy; tip.cz = r.oz
         tip.yaw = r.yawDeg
         tip.pitch = r.pitchDeg + 3.2f
         tip.dist = (h.t - 0.03f).coerceAtLeast(0.4f)
@@ -998,9 +1037,24 @@ class Shell(
         while (handQueue.size > 40) handQueue.poll()
     }
 
+    private fun mapSample(s: HandSample, m: FloatArray): HandSample {
+        fun mx(x: Float, y: Float) = m[0] * x + m[1] * y + m[2]
+        fun my(x: Float, y: Float) = m[3] * x + m[4] * y + m[5]
+        val lm = s.lm?.let { src ->
+            FloatArray(src.size).also { o ->
+                for (k in 0 until src.size / 2) {
+                    val x = src[k * 2]; val y = src[k * 2 + 1]
+                    o[k * 2] = mx(x, y); o[k * 2 + 1] = my(x, y)
+                }
+            }
+        }
+        return HandSample(mx(s.u, s.v), my(s.u, s.v), s.pinch, lm)
+    }
+
     private fun processHandFrame(f: HandFrame) {
         val now = f.timeMs
-        val samples = f.hands
+        val m = handMap
+        val samples = if (m != null && !f.synthetic) f.hands.map { mapSample(it, m) } else f.hands
         val used = BooleanArray(samples.size)
         for (p in handP) {
             if (!p.active) continue
@@ -1034,7 +1088,7 @@ class Shell(
             p.u = s.u; p.v = s.v; p.pinch = 1f; p.lm = null
         } else {
             p.lm = lm
-            p.rec.update(lm, 16f / 9f, now, sinkFor(p))
+            p.rec.update(lm, handAspect, now, sinkFor(p))
             p.u = p.rec.cursorU
             p.v = p.rec.cursorV
             p.pinch = p.rec.closeness
@@ -1131,6 +1185,7 @@ class Shell(
                     } else {
                         val w = targetWin(h) ?: return
                         p.holdWin = w; setFocus(w)
+                        reanchor(w)
                         p.offYaw = Geo.wrapDeg(w.yaw - r.yawDeg); p.offPitch = w.pitch - r.pitchDeg
                     }
                     p.mode = M_MOVE

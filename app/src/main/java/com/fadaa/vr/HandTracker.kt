@@ -28,7 +28,7 @@ class HandSample(
     val lm: FloatArray? = null,
 )
 
-class HandFrame(val hands: List<HandSample>, val timeMs: Long)
+class HandFrame(val hands: List<HandSample>, val timeMs: Long, val synthetic: Boolean = false)
 
 /**
  * تتبع اليد بالكاميرا الخلفية — نفس اللي بالفيديو: تمد يدك قدام
@@ -92,7 +92,7 @@ class HandTracker(private val context: Context) {
                     .build()
                 val opts = HandLandmarker.HandLandmarkerOptions.builder()
                     .setBaseOptions(base)
-                    .setNumHands(2)
+                    .setNumHands(1)
                     .setMinHandDetectionConfidence(0.5f)
                     .setMinHandPresenceConfidence(0.5f)
                     .setMinTrackingConfidence(0.5f)
@@ -106,8 +106,18 @@ class HandTracker(private val context: Context) {
                 return HandLandmarker.createFromOptions(context, opts)
     }
 
+    val isBusy: Boolean get() = busy.get()
+    private var lastSubmit = 0L
+
+    /** صورة من ARCore: التحويل بخيط التتبع حتى ما يوقف الرسم. */
+    fun submitAsync(image: Image, rotation: Int) {
+        worker.execute { submit(image, rotation, true) }
+    }
+
     /** من خيط الكاميرا. يسكّر الصورة دائماً. */
     fun submit(image: Image, rotation: Int, enabled: Boolean) {
+        // حد أقصى 25 إطار بالثانية: أكثر من هيج ما يفرق بالإحساس بس يحمّي الموبايل
+        if (SystemClock.uptimeMillis() - lastSubmit < 38) { image.close(); return }
         val lm = landmarker
         // حماية: إذا ضاعت نتيجة لأي سبب، ما نبقى عالقين للأبد.
         if (busy.get() && SystemClock.uptimeMillis() - busySince > 600) busy.set(false)
@@ -116,6 +126,7 @@ class HandTracker(private val context: Context) {
             return
         }
         busySince = SystemClock.uptimeMillis()
+        lastSubmit = busySince
         val w = image.width
         val h = image.height
         try {
@@ -181,7 +192,7 @@ class HandTracker(private val context: Context) {
     fun injectScript(frames: List<List<HandSample>>, stepMs: Long = 33) {
         Thread {
             for (f in frames) {
-                publish(HandFrame(f, SystemClock.uptimeMillis()))
+                publish(HandFrame(f, SystemClock.uptimeMillis(), synthetic = true))
                 Thread.sleep(stepMs)
             }
         }.start()

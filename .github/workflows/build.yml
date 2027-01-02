@@ -77,6 +77,13 @@ jobs:
         with:
           name: fadaa-vr-apk
           path: apk
+      - name: ARCore for the emulator (Google)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo google-ar/arcore-android-sdk --pattern '*x86_for_emulator*.apk' --dir arcore \
+            || echo "::warning::ARCore emulator APK not found; testing without ARCore"
+          ls -la arcore || true
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

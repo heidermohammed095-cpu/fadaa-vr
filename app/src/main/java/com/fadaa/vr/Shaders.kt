@@ -109,22 +109,57 @@ precision mediump float;
 uniform samplerExternalOES uTex;
 uniform mat4 uCamMat;
 uniform int uRot;
+uniform int uCorners;
+uniform vec2 uC[4];
 uniform float uDim;
 uniform float uVignette;
+uniform int uMask;
+uniform vec2 uLm[21];
+uniform float uAspect;
+uniform float uRadius;
 in vec2 vUv;
 out vec4 o;
+// عظام اليد: أزواج مفاصل. الكف أعرض من الأصابع.
+const int B0[23] = int[23](0,1,2,3, 0,5,6,7, 0,9,10,11, 0,13,14,15, 0,17,18,19, 5,9,13);
+const int B1[23] = int[23](1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16, 17,18,19,20, 9,13,17);
+float segDist(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a; vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+    return length(pa - ba * h);
+}
 void main() {
     vec2 u = vUv;
-    vec2 st;
-    if (uRot == 1) st = vec2(u.y, 1.0 - u.x);
-    else if (uRot == 2) st = vec2(1.0 - u.x, 1.0 - u.y);
-    else if (uRot == 3) st = vec2(1.0 - u.y, u.x);
-    else st = u;
-    vec2 tc = (uCamMat * vec4(st, 0.0, 1.0)).xy;
+    vec2 tc;
+    if (uCorners == 1) {
+        // ARCore: زوايا الشاشة جاهزة بإحداثيات النسيج
+        tc = mix(mix(uC[0], uC[1], u.x), mix(uC[2], uC[3], u.x), u.y);
+    } else {
+        vec2 st;
+        if (uRot == 1) st = vec2(u.y, 1.0 - u.x);
+        else if (uRot == 2) st = vec2(1.0 - u.x, 1.0 - u.y);
+        else if (uRot == 3) st = vec2(1.0 - u.y, u.x);
+        else st = u;
+        tc = (uCamMat * vec4(st, 0.0, 1.0)).xy;
+    }
+    vec3 c = texture(uTex, tc).rgb * uDim;
+    if (uMask == 1) {
+        // نرسم يدك الحقيقية فوق النوافذ: بس البكسلات القريبة من عظام اليد
+        vec2 p = vec2(u.x * uAspect, u.y);
+        float d = 10.0;
+        for (int i = 0; i < 23; i++) {
+            vec2 a = vec2(uLm[B0[i]].x * uAspect, uLm[B0[i]].y);
+            vec2 b = vec2(uLm[B1[i]].x * uAspect, uLm[B1[i]].y);
+            float r = (B0[i] == 0 || i >= 20) ? uRadius * 1.7 : uRadius;
+            d = min(d, segDist(p, a, b) - r);
+        }
+        float a = 1.0 - smoothstep(-uRadius * 0.35, uRadius * 0.15, d);
+        o = vec4(c * a, a);
+        return;
+    }
     float v = uVignette;
     float e = smoothstep(0.0, v, u.x) * smoothstep(0.0, v, 1.0 - u.x)
             * smoothstep(0.0, v, u.y) * smoothstep(0.0, v, 1.0 - u.y);
-    o = vec4(texture(uTex, tc).rgb * uDim * e, 1.0);
+    o = vec4(c * e, 1.0);
 }"""
 
     const val SKY_VS = """#version 300 es

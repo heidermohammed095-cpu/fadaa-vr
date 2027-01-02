@@ -43,7 +43,8 @@ class Ray(
             val v = floatArrayOf(ex, ey, ez, 0f)
             val w = FloatArray(4)
             Matrix.multiplyMV(w, 0, invView, 0, v, 0)
-            return Ray(0f, 0f, 0f, w[0], w[1], w[2])
+            // الأصل = مكان الراس بالغرفة (صفر إذا نتتبع الاتجاه بس)
+            return Ray(invView[12], invView[13], invView[14], w[0], w[1], w[2])
         }
     }
 }
@@ -196,6 +197,11 @@ class Placed {
     var curve = 0f
     var visible = true
 
+    /** مركز الدوران بالغرفة (مكان راسك وقت ما انحطت النافذة). */
+    var cx = 0f
+    var cy = 0f
+    var cz = 0f
+
     /** مثبّت بالراس: يتحرك ويّا النظر، مثل زر القائمة الصغير. */
     var headLocked = false
 
@@ -212,7 +218,9 @@ class Placed {
 
     fun update(invHead: FloatArray) {
         mesh.set(width, height, curve, dist)
-        Matrix.setRotateM(tmpA, 0, -yaw, 0f, 1f, 0f)
+        Matrix.setIdentityM(tmpA, 0)
+        Matrix.translateM(tmpA, 0, cx, cy, cz)
+        Matrix.rotateM(tmpA, 0, -yaw, 0f, 1f, 0f)
         Matrix.setRotateM(tmpB, 0, pitch, 1f, 0f, 0f)
         Matrix.multiplyMM(model, 0, tmpA, 0, tmpB, 0)
         Matrix.translateM(model, 0, offX, offY, -dist + offZ)

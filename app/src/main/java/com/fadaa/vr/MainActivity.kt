@@ -42,6 +42,9 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
     private lateinit var home: HomeUi
     private lateinit var modeHint: TextView
     private lateinit var tipUi: TipUi
+    private lateinit var ar: ArSource
+    private var arSupported = false
+    private var arFailures = 0
     private lateinit var tutorialUi: TutorialUi
 
     private val uiPanels = CopyOnWriteArrayList<ViewPanel>()
@@ -92,7 +95,9 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
         shell.tutPanel = addPanel(tutorialUi.root, TutorialUi.W_DP, TutorialUi.H_DP)
         shell.listener = this
 
-        renderer = Renderer(shell, settings, lens, head, camera, hands, Panorama(this)) {
+        ar = ArSource(this)
+        arSupported = ar.isSupported()
+        renderer = Renderer(shell, settings, lens, head, camera, hands, Panorama(this), ar, rotation) {
             main.post { onGlReady() }
         }
         glView = GLSurfaceView(this).apply {
@@ -180,24 +185,27 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
         thermal.start()
         audio.volume = settings.ambientVolume
         audio.start()
-        glView.onResume()
         updateCameraWanted()
+        glView.onResume()
     }
 
     override fun onPause() {
         super.onPause()
         resumed = false
+        // الرسم يوقف أول، بعدين ARCore — حتى ما ينطلب إطار من جلسة موقوفة
+        glView.onPause()
+        ar.pause()
         head.stop()
         thermal.stop()
         audio.stop()
         camera.setWanted(false)
         shell.post { shell.save() }
         settings.save()
-        glView.onPause()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        ar.close()
         camera.release()
         hands.close()
     }
@@ -212,9 +220,32 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
         if (hasFocus) goImmersive()
     }
 
+    /**
+     * منو يمسك الكاميرا: ARCore إذا الموبايل يدعمه (الشاشات تثبت بالغرفة)،
+     * وإلا Camera2 مع حساس الدوران. ما يشتغلون الاثنين سوا أبداً.
+     */
     private fun updateCameraWanted() {
-        val need = resumed && (settings.environment == "room" || settings.handTracking)
-        camera.setWanted(need)
+        val need = resumed && (settings.environment == "room" || settings.handTracking) && camera.hasPermission
+        val wantAr = need && settings.useAr && arSupported && arFailures < 3
+        if (wantAr) {
+            camera.setWanted(false)
+            if (!ar.running && ar.ensureSession()) {
+                // Camera2 يسكّر بخيطه — ننتظر لحظة قبل ما ARCore ياخذ الكاميرا
+                main.postDelayed({
+                    if (!resumed || ar.running) return@postDelayed
+                    if (!ar.resume()) {
+                        arFailures++
+                        Log.w(TAG, "ARCore ما اشتغل (${ar.status}) — محاولة $arFailures")
+                        main.postDelayed({ updateCameraWanted() }, 800)
+                    } else {
+                        Log.i(TAG, "ARCore شغال: الشاشات مثبّتة بالغرفة")
+                    }
+                }, 350)
+            }
+        } else {
+            if (ar.running) ar.pause()
+            camera.setWanted(need)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -259,7 +290,8 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
             camera.isRunning -> "الكاميرا شغالة"
             else -> "الكاميرا متوقفة"
         }
-        home.setHandStatus("${hands.status} — $camState")
+        val arState = if (ar.running) "ARCore: ${ar.status}" else if (arSupported) "ARCore متوقف" else "بدون ARCore (اتجاه بس)"
+        home.setHandStatus("${hands.status} — ${if (ar.running) arState else camState}")
         main.postDelayed({ tickStatus() }, 2000)
     }
 
@@ -415,7 +447,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
     }
 
     override fun recenter() {
-        head.recenter()
+        if (ar.running) ar.recenter() else head.recenter()
         shell.post { shell.showHome() }
     }
 
@@ -450,7 +482,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
     override fun onMoved() { main.post { tutorialUi.event(TutorialUi.W_MOVE) } }
     override fun onScrolled() { main.post { tutorialUi.event(TutorialUi.W_SCROLL) } }
     override fun onFist() { main.post { tutorialUi.event(TutorialUi.W_FIST) } }
-    override fun recenterView() { head.recenter() }
+    override fun recenterView() { if (ar.running) ar.recenter() else head.recenter() }
     override fun reopen(c: Closed) {
         val app = AppCatalog.byId(c.appId) ?: return
         createWindowUi(app, c.desktop, c.url) { w -> shell.post { shell.addWindow(w, c.yaw, c.pitch, c.dist, c.scale) } }
