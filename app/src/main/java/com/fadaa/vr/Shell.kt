@@ -449,7 +449,7 @@ class Shell(
         tutorial.height = tutorial.width * TutorialUi.H_DP / TutorialUi.W_DP
         tutorial.update(invHead)
         // حجم ثابت بالنظر مهما كانت المسافة (تقريباً 11 درجة عرض)
-        tip.width = 0.19f * tip.dist
+        tip.width = 0.27f * tip.dist
         tip.height = tip.width * TipUi.H_DP / TipUi.W_DP
         tip.update(invHead)
     }
