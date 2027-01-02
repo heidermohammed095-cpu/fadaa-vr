@@ -812,39 +812,22 @@ class Shell(
         gazeP.hover = if (gazeP.active) raycast(g) else null
         updateDwell(now)
 
-        // اليدين
-        val fresh = hands != null && now - hands.timeMs < 300 && settings.handTracking
-        val samples = if (fresh) hands!!.hands else emptyList()
-        val used = BooleanArray(samples.size)
+        // اليدين: كل إطار من التتبع بالترتيب وبوقته هو
+        while (true) {
+            val f = handQueue.poll() ?: break
+            if (settings.handTracking) processHandFrame(f)
+        }
         for (p in handP) {
-            if (!p.active) continue
-            var bi = -1; var bd = 0.25f
-            for ((i, s) in samples.withIndex()) {
-                if (used[i]) continue
-                val su = s.lm?.get(16) ?: s.u
-                val sv = s.lm?.get(17) ?: s.v
-                val d = hypot(su - p.u, sv - p.v)
-                if (d < bd) { bd = d; bi = i }
-            }
-            if (bi >= 0) { used[bi] = true; feedHand(p, samples[bi], camTanH, camTanV, passScale, now) }
-            else if (now - p.lastSeen > 220) {
+            if (p.active && now - p.lastSeen > 250) {
                 if (p.pressed) release(p, p.ray, now)
                 p.rec.lost(sinkFor(p))
-                p.active = false; p.hover = null
+                p.active = false; p.hover = null; p.lm = null
                 p.fu.reset(); p.fv.reset()
             }
         }
         for (p in handP) p.rec.tick(now, sinkFor(p))
-        for ((i, s) in samples.withIndex()) {
-            if (used[i]) continue
-            val p = handP.firstOrNull { !it.active } ?: break
-            p.active = true
-            p.onFrames = 0
-            p.rec.reset()
-            p.fu.reset(); p.fv.reset()
-            listener?.onHandSeen()
-            feedHand(p, s, camTanH, camTanV, passScale, now)
-        }
+        // المؤشر يتبع الراس حتى بين إطارات التتبع
+        for (p in handP) if (p.active) { p.ray = camRay(p.u, p.v); if (p.holdHit == null) p.hover = raycast(p.ray!!) }
 
         // المرور فوق النوافذ: نحدّث شكل المقابض
         for (w in windows) { w.hovered = false; w.grabHover = false; w.cornerHover = 0 }
@@ -1005,6 +988,42 @@ class Shell(
             }
         }
         return out
+    }
+
+    private val handQueue = ConcurrentLinkedQueue<HandFrame>()
+
+    /** من خيط التتبع. */
+    fun pushHands(f: HandFrame) {
+        handQueue.add(f)
+        while (handQueue.size > 40) handQueue.poll()
+    }
+
+    private fun processHandFrame(f: HandFrame) {
+        val now = f.timeMs
+        val samples = f.hands
+        val used = BooleanArray(samples.size)
+        for (p in handP) {
+            if (!p.active) continue
+            var bi = -1; var bd = 0.25f
+            for ((i, s) in samples.withIndex()) {
+                if (used[i]) continue
+                val su = s.lm?.get(16) ?: s.u
+                val sv = s.lm?.get(17) ?: s.v
+                val d = hypot(su - p.u, sv - p.v)
+                if (d < bd) { bd = d; bi = i }
+            }
+            if (bi >= 0) { used[bi] = true; feedHand(p, samples[bi], camTanH, camTanV, camScale, now) }
+        }
+        for ((i, s) in samples.withIndex()) {
+            if (used[i]) continue
+            val p = handP.firstOrNull { !it.active } ?: break
+            p.active = true
+            p.onFrames = 0
+            p.rec.reset()
+            p.fu.reset(); p.fv.reset()
+            listener?.onHandSeen()
+            feedHand(p, s, camTanH, camTanV, camScale, now)
+        }
     }
 
     private fun feedHand(p: Pointer, s: HandSample, tanH: Float, tanV: Float, scale: Float, now: Long) {

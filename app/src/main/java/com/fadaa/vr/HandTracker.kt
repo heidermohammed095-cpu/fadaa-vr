@@ -44,6 +44,14 @@ class HandTracker(private val context: Context) {
     @Volatile var status = "يجهّز…"; private set
     @Volatile var latest: HandFrame? = null; private set
 
+    /** كل إطار يد يوصل هنا بالترتيب — حتى ما يضيع إطار ولا ينحسب مرتين. */
+    @Volatile var onFrame: ((HandFrame) -> Unit)? = null
+
+    private fun publish(f: HandFrame) {
+        latest = f
+        onFrame?.invoke(f)
+    }
+
     private var landmarker: HandLandmarker? = null
     private val busy = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor()
@@ -162,7 +170,7 @@ class HandTracker(private val context: Context) {
                 )
             )
         }
-        latest = HandFrame(out, SystemClock.uptimeMillis())
+        publish(HandFrame(out, SystemClock.uptimeMillis()))
         busy.set(false)
     }
 
@@ -173,7 +181,7 @@ class HandTracker(private val context: Context) {
     fun injectScript(frames: List<List<HandSample>>, stepMs: Long = 33) {
         Thread {
             for (f in frames) {
-                latest = HandFrame(f, SystemClock.uptimeMillis())
+                publish(HandFrame(f, SystemClock.uptimeMillis()))
                 Thread.sleep(stepMs)
             }
         }.start()
@@ -184,7 +192,7 @@ class HandTracker(private val context: Context) {
         Thread {
             val end = SystemClock.uptimeMillis() + 20000
             while (SystemClock.uptimeMillis() < end) {
-                latest = HandFrame(listOf(HandSample(u, 0.5f, 1f)), SystemClock.uptimeMillis())
+                publish(HandFrame(listOf(HandSample(u, 0.5f, 1f)), SystemClock.uptimeMillis()))
                 Thread.sleep(40)
             }
         }.start()

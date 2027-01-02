@@ -113,6 +113,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
         })
         setContentView(root)
 
+        hands.onFrame = { f -> shell.pushHands(f) }
         camera.onAnalysisImage = { img ->
             hands.submit(img, camera.analysisRotation, settings.handTracking)
         }
