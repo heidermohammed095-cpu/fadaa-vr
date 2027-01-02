@@ -68,7 +68,9 @@ class ArSource(private val activity: Activity) {
     fun ensureSession(): Boolean {
         if (session != null) return true
         return try {
-            when (ArCoreApk.getInstance().requestInstall(activity, !installRequested)) {
+            val st = ArCoreApk.getInstance().requestInstall(activity, !installRequested)
+            Log.i(TAG, "حالة التنصيب: $st")
+            when (st) {
                 ArCoreApk.InstallStatus.INSTALL_REQUESTED -> {
                     installRequested = true
                     status = "ينصّب خدمات الواقع المعزز…"

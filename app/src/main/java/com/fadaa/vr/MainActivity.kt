@@ -97,6 +97,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
 
         ar = ArSource(this)
         arSupported = ar.isSupported()
+        Log.i(TAG, "ARCore مدعوم؟ $arSupported")
         renderer = Renderer(shell, settings, lens, head, camera, hands, Panorama(this), ar, rotation) {
             main.post { onGlReady() }
         }

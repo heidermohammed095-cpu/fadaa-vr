@@ -3,9 +3,17 @@
 set -x
 mkdir -p shots
 APK=$(ls apk/*.apk | head -1)
+adb wait-for-device
+until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; do sleep 2; done
+sleep 5
+# ARCore للمحاكي أول شي (إذا نزل) — حتى نجرّب تثبيت الشاشات بالغرفة
+for a in arcore/*.apk; do
+  [ -f "$a" ] || continue
+  for try in 1 2 3; do adb install -r "$a" 2>&1 | tee -a shots/arcore_install.txt | grep -q Success && break; sleep 5; done
+done
+echo "ARCore package: $(adb shell pm list packages com.google.ar.core | tr -d '\r')" | tee -a shots/arcore_install.txt
+adb shell dumpsys package com.google.ar.core | grep -E "versionName|abi" | head -3 | tee -a shots/arcore_install.txt
 adb install -r -g "$APK"
-# ARCore للمحاكي (إذا نزل) — حتى نجرّب تثبيت الشاشات بالغرفة
-for a in arcore/*.apk; do [ -f "$a" ] && adb install -r "$a"; done
 adb logcat -c
 adb shell settings put secure immersive_mode_confirmations confirmed
 PKG=com.fadaa.vr/.MainActivity
@@ -35,6 +43,6 @@ grep -E "Fadaa|AndroidRuntime|FATAL|shader|GLSL|link" shots/logcat_full.txt > sh
 adb shell pidof com.fadaa.vr > shots/pid.txt || echo "DEAD" > shots/pid.txt
 set +x
 echo '===== PID'; cat shots/pid.txt
-echo '===== AR'; grep -E "FadaaAR|Fadaa .*ARCore" shots/logcat_app.txt | tail -8
+echo '===== AR'; cat shots/arcore_install.txt 2>/dev/null; grep -E "FadaaAR|ARCore|arcore" shots/logcat_full.txt | grep -v bwft | tail -15
 echo '===== GESTURES'; grep -E "FadaaShell|FadaaGesture" shots/logcat_app.txt
 exit 0
