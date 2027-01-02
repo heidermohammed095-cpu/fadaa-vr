@@ -33,4 +33,7 @@ adb logcat -d -v time > shots/logcat_full.txt
 grep -E "Fadaa|AndroidRuntime|FATAL|shader|GLSL|link" shots/logcat_full.txt > shots/logcat_app.txt || true
 adb shell pidof com.fadaa.vr > shots/pid.txt || echo "DEAD" > shots/pid.txt
 ls -la shots
+set +x
+echo '===== PID'; cat shots/pid.txt
+echo '===== APP LOG'; tail -n 200 shots/logcat_app.txt
 exit 0
