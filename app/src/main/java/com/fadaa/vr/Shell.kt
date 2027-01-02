@@ -1007,8 +1007,8 @@ class Shell(
             var bi = -1; var bd = 0.25f
             for ((i, s) in samples.withIndex()) {
                 if (used[i]) continue
-                val su = s.lm?.get(16) ?: s.u
-                val sv = s.lm?.get(17) ?: s.v
+                val su = s.lm?.get(24) ?: s.u
+                val sv = s.lm?.get(25) ?: s.v
                 val d = hypot(su - p.u, sv - p.v)
                 if (d < bd) { bd = d; bi = i }
             }

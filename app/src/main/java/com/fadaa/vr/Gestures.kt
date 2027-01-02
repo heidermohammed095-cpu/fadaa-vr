@@ -26,7 +26,7 @@ interface GestureSink {
  *   إبهام+سبابة+وسطى (TRI) مرة / مرتين / مستمر
  *   قبضة (FIST)            مرة / مرتين / مستمر
  *
- * المؤشر = طرف السبابة. وقت الحركة نثبّت المؤشر بمكانه قبل ما تبدي
+ * المؤشر = طرف الإصبع الوسطاني. وقت الحركة نثبّت المؤشر بمكانه قبل ما تبدي
  * الأصابع تتسكر (السبابة تتحرك لما تقرص، فبدون هذا الضغطة تنزاح).
  */
 class GestureRecognizer {
@@ -108,9 +108,9 @@ class GestureRecognizer {
             else -> HandPose.OPEN
         }
 
-        // المؤشر = طرف السبابة (مُنعّم)
-        val cu = fu.filter(lm[16], now)
-        val cv = fv.filter(lm[17], now)
+        // المؤشر = طرف الوسطى (مُنعّم)
+        val cu = fu.filter(lm[24], now)
+        val cv = fv.filter(lm[25], now)
         pushHist(now, cu, cv)
 
         // إطارين متتاليين بنفس الوضع حتى نصدّقه
@@ -214,8 +214,8 @@ class GestureRecognizer {
  */
 object HandSynth {
     fun make(cu: Float, cv: Float, pose: HandPose, aspect: Float = 16f / 9f, s: Float = 0.13f): FloatArray {
-        val cx = cu + 0.30f * s / aspect
-        val cy = cv + 0.75f * s
+        val cx = cu
+        val cy = cv + 0.80f * s
         val lm = FloatArray(42)
         fun set(i: Int, ox: Float, oy: Float) { lm[i * 2] = cx + ox * s / aspect; lm[i * 2 + 1] = cy + oy * s }
         set(0, 0f, 1f)

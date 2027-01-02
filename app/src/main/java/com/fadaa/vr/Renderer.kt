@@ -237,7 +237,8 @@ class Renderer(
         for (p in shell.handP) if (p.active) drawHandDots(p)
         for (p in shell.handP) if (p.active) drawPointer(p, true)
         if (shell.tip.visible) drawView(shell.tip, shell.tipPanel, 1f)
-        if (shell.gazeP.active && shell.handP.none { it.active }) drawPointer(shell.gazeP, false)
+        // النقطة الثابتة بنص النظر: بس إذا تتبع اليد مطفي
+        if (shell.gazeP.active && !settings.handTracking) drawPointer(shell.gazeP, false)
     }
 
     private fun drawWindow(w: AppWindow) {
