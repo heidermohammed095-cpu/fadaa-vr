@@ -29,6 +29,9 @@ class ArSource(private val activity: Activity) {
     @Volatile var running = false; private set
     @Volatile var tracking = false; private set
     @Volatile var status = "ما بدأ"; private set
+    /** آخر مرة وصل إطار كاميرا من ARCore. */
+    @Volatile var lastFrameAt = 0L; private set
+    @Volatile var resumedAt = 0L; private set
 
     var textureId = 0; private set
     private var textureBound = false
@@ -121,6 +124,8 @@ class ArSource(private val activity: Activity) {
         val s = session ?: return false
         return try {
             s.resume()
+            resumedAt = SystemClock.uptimeMillis()
+            lastFrameAt = 0L
             running = true
             true
         } catch (t: Throwable) {
@@ -166,6 +171,7 @@ class ArSource(private val activity: Activity) {
             status = "خطأ بالإطار: ${t.javaClass.simpleName}"
             return false
         }
+        if (frame.timestamp != 0L) lastFrameAt = SystemClock.uptimeMillis()
         if (!cornersReady || frame.hasDisplayGeometryChanged()) {
             frame.transformCoordinates2d(
                 Coordinates2d.OPENGL_NORMALIZED_DEVICE_COORDINATES,

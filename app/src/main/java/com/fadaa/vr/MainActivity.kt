@@ -291,6 +291,18 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
             camera.isRunning -> "الكاميرا شغالة"
             else -> "الكاميرا متوقفة"
         }
+        // حماية: إذا ARCore شغال بس ما يوصل صورة 4 ثواني، نرجع للطريقة القديمة
+        if (ar.running) {
+            val now = android.os.SystemClock.uptimeMillis()
+            val stale = if (ar.lastFrameAt == 0L) now - ar.resumedAt > 4000 else now - ar.lastFrameAt > 4000
+            if (stale) {
+                Log.w(TAG, "ARCore ما يعطي صورة — نرجع لحساس الدوران")
+                arFailures = 3
+                ar.pause()
+                updateCameraWanted()
+                Toast.makeText(this, "تثبيت الشاشات بالغرفة ما اشتغل على هالجهاز — رجعت للطريقة العادية", Toast.LENGTH_LONG).show()
+            }
+        }
         val arState = if (ar.running) "ARCore: ${ar.status}" else if (arSupported) "ARCore متوقف" else "بدون ARCore (اتجاه بس)"
         home.setHandStatus("${hands.status} — ${if (ar.running) arState else camState}")
         main.postDelayed({ tickStatus() }, 2000)
