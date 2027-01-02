@@ -45,6 +45,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
     private lateinit var ar: ArSource
     private var arSupported = false
     private var arFailures = 0
+    private var lastArStatus = ""
     private lateinit var tutorialUi: TutorialUi
 
     private val uiPanels = CopyOnWriteArrayList<ViewPanel>()
@@ -302,6 +303,10 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, Tutor
                 updateCameraWanted()
                 Toast.makeText(this, "تثبيت الشاشات بالغرفة ما اشتغل على هالجهاز — رجعت للطريقة العادية", Toast.LENGTH_LONG).show()
             }
+        }
+        if (ar.running && ar.status != lastArStatus) {
+            lastArStatus = ar.status
+            Log.i(TAG, "ARCore: ${ar.status} — زاوية ${"%.2f".format(ar.tanH)}×${"%.2f".format(ar.tanV)}")
         }
         val arState = if (ar.running) "ARCore: ${ar.status}" else if (arSupported) "ARCore متوقف" else "بدون ARCore (اتجاه بس)"
         home.setHandStatus("${hands.status} — ${if (ar.running) arState else camState}")

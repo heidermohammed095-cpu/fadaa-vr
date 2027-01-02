@@ -83,6 +83,8 @@ class ArSource(private val activity: Activity) {
                     val s = Session(activity)
                     configure(s)
                     session = s
+                    textureBound = false
+                    dispApplied = false
                     status = "جاهز"
                     true
                 }
@@ -154,8 +156,19 @@ class ArSource(private val activity: Activity) {
         textureBound = false
     }
 
+    private var dispRot = 0
+    private var dispW = 0
+    private var dispH = 0
+    private var dispApplied = false
+
+    /**
+     * حجم الشاشة. الجلسة ممكن تنخلق بعد الشاشة، فنحفظه ونطبّقه أول ما
+     * الجلسة تصير موجودة — بدونه ARCore ما يعرف شلون يقص الصورة ولا
+     * زاوية الرؤية، والخلفية تطلع سوداء.
+     */
     fun setDisplay(rotation: Int, w: Int, h: Int) {
-        try { session?.setDisplayGeometry(rotation, w, h) } catch (t: Throwable) {}
+        dispRot = rotation; dispW = w; dispH = h
+        dispApplied = false
         cornersReady = false
     }
 
@@ -166,6 +179,11 @@ class ArSource(private val activity: Activity) {
         if (!textureBound) {
             s.setCameraTextureName(textureId)
             textureBound = true
+        }
+        if (!dispApplied && dispW > 0) {
+            s.setDisplayGeometry(dispRot, dispW, dispH)
+            dispApplied = true
+            cornersReady = false
         }
         val frame = try { s.update() } catch (t: Throwable) {
             status = "خطأ بالإطار: ${t.javaClass.simpleName}"
@@ -189,6 +207,9 @@ class ArSource(private val activity: Activity) {
             mapReady = true
         }
         val cam = frame.camera
+        // زاوية الرؤية من ARCore حتى لو بعده ما ثبّت مكانك
+        cam.getProjectionMatrix(proj, 0, 0.05f, 100f)
+        if (proj[0] > 0.1f && proj[5] > 0.1f) { tanH = 1f / proj[0]; tanV = 1f / proj[5] }
         tracking = cam.trackingState == TrackingState.TRACKING
         status = when (cam.trackingState) {
             TrackingState.TRACKING -> "مثبّت بالغرفة"
@@ -198,8 +219,6 @@ class ArSource(private val activity: Activity) {
         if (tracking) {
             cam.getViewMatrix(rawView, 0)
             synchronized(view) { Matrix.multiplyMM(view, 0, rawView, 0, recenter, 0) }
-            cam.getProjectionMatrix(proj, 0, 0.05f, 100f)
-            if (proj[0] > 0f && proj[5] > 0f) { tanH = 1f / proj[0]; tanV = 1f / proj[5] }
         }
         // صورة لتتبع اليد: بحد أقصى 25 بالثانية حتى ما يحمى الموبايل
         val now = SystemClock.uptimeMillis()
