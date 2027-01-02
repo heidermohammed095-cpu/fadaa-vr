@@ -57,7 +57,7 @@ class IconLoader(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
     private val dir = File(context.filesDir, "icons").also { it.mkdirs() }
 
-    fun load(app: AppInfo, onLoaded: (Bitmap) -> Unit) {
+    fun load(app: AppInfo, attempt: Int = 0, onLoaded: (Bitmap) -> Unit) {
         pool.execute {
             val f = File(dir, "${app.id}.png")
             var bmp: Bitmap? = if (f.exists()) BitmapFactory.decodeFile(f.path) else null
@@ -78,15 +78,21 @@ class IconLoader(private val context: Context) {
                     Log.i("FadaaIcons", "ما وصلت أيقونة ${app.id}: ${e.message}")
                 }
             }
-            val b = bmp ?: return@execute
+            val b = bmp
+            if (b == null) {
+                // الإنترنت ممكن بعده ما جاهز أول ما يفتح التطبيق — نعيد بعد شوية
+                if (attempt < 6) main.postDelayed({ load(app, attempt + 1, onLoaded) }, 4000L * (attempt + 1))
+                return@execute
+            }
             main.post { onLoaded(b) }
         }
     }
 }
 
 /** بديل الأيقونة: دائرة ملوّنة بأول حرف. */
-class LetterDrawable(private val letter: String, private val color: Int) : Drawable() {
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
+class LetterDrawable(private val letter: String, private val tint: Int) : Drawable() {
+    // ملاحظة: داخل apply{} كلمة color تعني لون الفرشاة نفسها، فنستخدم اسم ثاني
+    private val bg = Paint(Paint.ANTI_ALIAS_FLAG).also { it.color = tint }
     private val fg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = 0xFFFFFFFF.toInt()
         textAlign = Paint.Align.CENTER

@@ -190,7 +190,7 @@ class Shell(
         val gy = gazeYaw()
         w.yaw = yaw ?: if (home.visible) home.yaw else freeYawNear(gy)
         w.pitch = pitch ?: if (home.visible) (home.pitch + 4f) else 0f
-        w.dist = dist ?: (settings.distance * (if (stereo) 1f else 1.25f))
+        w.dist = dist ?: (settings.distance * (if (stereo) 1f else 0.9f))
         w.scale = scale ?: 1f
         w.web.createGl { host.requestRender() }
         w.glReady = true
@@ -279,7 +279,7 @@ class Shell(
     fun showHome() {
         home.yaw = gazeYaw()
         home.pitch = if (stereo) -6f else 0f
-        home.dist = if (stereo) 1.25f else 1.7f
+        home.dist = if (stereo) 1.25f else 1.05f
         home.visible = true
     }
 
@@ -351,7 +351,7 @@ class Shell(
         // تبديل النظارة ⇄ الشاشة: مجال الرؤية يتغير، فنرجّع القائمة لمكان يبين
         if (lastStereo != stereo) {
             if (lastStereo != null && home.visible) showHome()
-            else if (lastStereo == null) { home.dist = if (stereo) 1.25f else 1.7f; home.pitch = if (stereo) -6f else 0f }
+            else if (lastStereo == null) { home.dist = if (stereo) 1.25f else 1.05f; home.pitch = if (stereo) -6f else 0f }
             lastStereo = stereo
         }
         val curve = settings.curvature
@@ -374,7 +374,9 @@ class Shell(
             val h = kt.baseH * kt.scale
             val bottom = kt.pitch - Math.toDegrees(atan((h / 2f / kt.dist).toDouble())).toFloat()
             keyboard.yaw = kt.yaw
-            keyboard.pitch = (bottom - 15f).coerceAtLeast(-58f)
+            val lowest = if (stereo) -58f else
+                -Math.toDegrees(atan(monoTanH.toDouble())).toFloat() * 0.45f
+            keyboard.pitch = (bottom - 15f).coerceAtLeast(lowest)
             keyboard.dist = (kt.dist * 0.75f).coerceIn(0.7f, 1.2f)
         }
         keyboard.width = 0.62f

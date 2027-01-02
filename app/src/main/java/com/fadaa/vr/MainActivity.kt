@@ -62,7 +62,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
         @Suppress("DEPRECATION")
         val rotation = windowManager.defaultDisplay.rotation
         head = HeadTracker(this, rotation)
-        camera = CameraSource(this).apply { useWide = settings.wideCamera }
+        camera = CameraSource(this).apply { useWide = settings.wideCamera && settings.stereo }
         hands = HandTracker(this)
         audio = AmbientAudio().apply {
             volume = settings.ambientVolume
@@ -385,17 +385,23 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
             lastDistance = settings.distance
             shell.post { shell.applyDistance() }
         }
-        if (cameraRestart) {
-            camera.useWide = settings.wideCamera
-            camera.setWanted(false)
-        }
+        if (cameraRestart) restartCamera()
         updateCameraWanted()
     }
 
     override fun setStereo(on: Boolean) {
+        val changed = settings.stereo != on
         settings.stereo = on
         settings.save()
         home.refreshMode()
+        // العدسة العريضة بالنظارة بس: بالشاشة تصغّر كل شي
+        if (changed) restartCamera()
+    }
+
+    private fun restartCamera() {
+        camera.useWide = settings.wideCamera && settings.stereo
+        camera.setWanted(false)
+        main.postDelayed({ updateCameraWanted() }, 300)
     }
 
     override fun recenter() {
