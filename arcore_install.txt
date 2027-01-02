@@ -1,0 +1,4 @@
+Performing Streamed Install
+Success
+ARCore package: package:com.google.ar.core
+    versionName=1.58.263130293
