@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>المدير</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">م</span><div><b>المدير</b><small id="headline">Claude يدير فريق الذكاءات المجانية</small></div></div>
+  <nav>
+    <button data-tab="new" class="on">طلب جديد</button>
+    <button data-tab="jobs">المهام</button>
+    <button data-tab="models">النماذج والترتيب</button>
+    <button data-tab="settings">الإعدادات</button>
+  </nav>
+</header>
+
+<main>
+  <section id="tab-new" class="tab on">
+    <div id="setup-warning" class="card warn hidden"></div>
+    <div class="card">
+      <h2>شنو تريد؟</h2>
+      <textarea id="req" rows="7" placeholder="مثال: سويلي بحث كامل عن الطاقة الشمسية بالعراق: الوضع الحالي، التكلفة، التحديات، تجارب الدول المجاورة، مع صور توضيحية وكود حاسبة تكلفة بسيط بلغة Python"></textarea>
+      <div class="row">
+        <label class="file">📎 إرفاق ملفات نصية<input type="file" id="files" multiple accept=".txt,.md,.csv,.json,.js,.py,.html,.css,.ts,.java,.kt,.c,.cpp,.xml,.yaml,.yml,.sql"></label>
+        <span id="files-info" class="muted"></span>
+      </div>
+      <div class="grid2">
+        <label>العمق
+          <select id="depth"></select>
+        </label>
+        <label>مراجعة المدير بالنهاية
+          <select id="review">
+            <option value="full">كاملة (يقرأ كل شي ويطلب تصحيحات)</option>
+            <option value="light">خفيفة (يشوف بدايات الأقسام فقط)</option>
+            <option value="none">بدون مراجعة</option>
+          </select>
+        </label>
+      </div>
+      <p id="depth-info" class="muted"></p>
+      <button id="go" class="primary big">ابدأ الشغل</button>
+    </div>
+    <div class="card explain">
+      <h3>شلون يشتغل؟</h3>
+      <ol>
+        <li><b>المدير (Claude)</b> يقرا طلبك، يقطّعه لقطع صغيرة، ويكتب لكل قطعة برومبت مفصل.</li>
+        <li>القطع الكبيرة تتقطع أكثر بواسطة النماذج المجانية، حتى كل قطعة تكون صغيرة وتقدر عليها النماذج الضعيفة.</li>
+        <li>كل قطعة يكتبها أكثر من نموذج مجاني بنفس الوقت.</li>
+        <li>نماذج ثانية تحكّم وتعطي درجات، وتندمج أحسن النسخ، وبعدها ناقد يراجع ومحرر يصحح.</li>
+        <li>المدير يراجع العمل كله ويطلب تصحيحات، والنماذج المجانية تنفذها.</li>
+        <li>كل درجة تنحفظ، فالبرنامج يتعلم منو أقوى نموذج بكل نوع شغل.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="tab-jobs" class="tab">
+    <div id="job-list"></div>
+    <div id="job-view" class="hidden"></div>
+  </section>
+
+  <section id="tab-models" class="tab">
+    <div class="card">
+      <div class="row between">
+        <h2>النماذج <span id="model-count" class="muted"></span></h2>
+        <div class="row">
+          <input id="model-filter" placeholder="بحث...">
+          <button id="discover">🔄 اكتشاف النماذج</button>
+        </div>
+      </div>
+      <div id="discovery" class="chips"></div>
+      <div id="claude-usage" class="muted"></div>
+      <div class="scroll"><table id="models-table"></table></div>
+    </div>
+  </section>
+
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <h2>المدير (Claude)</h2>
+      <p class="muted">Claude يشتغل بمفتاح API من <a href="https://platform.claude.com/settings/keys" target="_blank">منصة Anthropic</a> (مختلف عن اشتراك claude.ai، ويندفع حسب الاستعمال). استهلاكه هنا قليل لأنه يخطط ويراجع فقط. إذا ما حطيت مفتاح، أقوى نموذج مجاني ياخذ مكان المدير.</p>
+      <div class="grid2">
+        <label>مفتاح Anthropic<input type="password" data-key="anthropic" placeholder="sk-ant-..."></label>
+        <label>نموذج المدير
+          <select id="managerModel">
+            <option value="claude-opus-5-6">Claude Opus 5.6 (الافتراضي)</option>
+            <option value="claude-sonnet-5-6">Claude Sonnet 5.6 (أرخص)</option>
+            <option value="claude-haiku-5-5">Claude Haiku 5.5 (أرخص شي)</option>
+            <option value="claude-fable-5-2">Claude Fable 5.2 (الأقوى والأغلى)</option>
+          </select>
+        </label>
+        <label>مستوى تفكير المدير
+          <select id="managerEffort">
+            <option value="low">منخفض</option>
+            <option value="medium">متوسط</option>
+            <option value="high">عالي</option>
+            <option value="xhigh">عالي جدًا</option>
+            <option value="max">أقصى</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="useFreeManagerIfNoClaude"> إذا Claude ما اشتغل، خلي أقوى نموذج مجاني يدير</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>مفاتيح النماذج المجانية</h2>
+      <p class="muted">كل مزود تسجيل مجاني. كل ما تحط مفاتيح أكثر، يصير عندك نماذج أكثر. بعد الحفظ اضغط «اكتشاف النماذج».</p>
+      <div id="provider-keys"></div>
+      <div class="grid2">
+        <label>Cloudflare Account ID<input id="cloudflareAccountId" placeholder="رقم الحساب من لوحة Cloudflare"></label>
+        <label>رابط Ollama (اختياري)<input id="ollamaUrl" placeholder="http://localhost:11434"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>طريقة الشغل</h2>
+      <div class="grid2">
+        <label>العمق الافتراضي<select id="defDepth"></select></label>
+        <label>المراجعة الافتراضية
+          <select id="claudeReview">
+            <option value="full">كاملة</option><option value="light">خفيفة</option><option value="none">بدون</option>
+          </select>
+        </label>
+        <label>نسبة تجربة نماذج جديدة: <b id="explore-v"></b>
+          <input type="range" id="explore" min="0" max="0.8" step="0.05">
+        </label>
+        <label>كم مرة نكمل الجواب إذا انقطع<input type="number" id="maxContinues" min="0" max="20"></label>
+        <label>كم صورة لكل وصف<input type="number" id="imagesPerPrompt" min="1" max="8"></label>
+        <label>كلمة سر للبرنامج (اختياري)<input type="password" id="password" placeholder="إذا تفتحه من جهاز ثاني"></label>
+        <label class="check"><input type="checkbox" id="demoMode"> الوضع التجريبي (نماذج وهمية، للتجربة بدون مفاتيح)</label>
+      </div>
+    </div>
+    <button id="save" class="primary big">حفظ</button>
+  </section>
+</main>
+
+<div id="toast"></div>
+<script src="app.js" type="module"></script>
+</body>
+</html>
