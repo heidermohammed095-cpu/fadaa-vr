@@ -5,8 +5,11 @@ mkdir -p shots
 APK=$(ls apk/*.apk | head -1)
 adb install -r -g "$APK"
 adb logcat -c
+# رسالة "Viewing full screen" تطلع أول مرة وتغطي نص الشاشة
+adb shell settings put secure immersive_mode_confirmations confirmed
 PKG=com.fadaa.vr/.MainActivity
-cmd()  { adb shell "am start -n $PKG --es cmd '$1'" >/dev/null 2>&1; }
+# كل أمر ويّاه fixedpose: إذا التطبيق انعاد تشغيله ما يميل المنظر
+cmd()  { adb shell "am start -n $PKG --es cmd 'fixedpose;$1'" >/dev/null 2>&1; }
 shot() { sleep "$2"; adb exec-out screencap -p > "shots/$1.png"; }
 
 adb shell "am start -n $PKG --es cmd 'fixedpose;mono;env:room;home:show'"

@@ -267,18 +267,24 @@ class CameraSource(private val context: Context) {
         Log.i(TAG, "زاوية الرؤية الأفقية ≈ ${Math.toDegrees(2.0 * atan(tanHalfH.toDouble())).toInt()}°")
     }
 
+    /**
+     * الإيقاف يصير على خيط الكاميرا نفسه، بعد ما تخلص أي صورة جاي
+     * تنقرأ. النسخة السابقة كانت تسكّر قارئ الصور من الخيط الرئيسي
+     * والصورة بنص القراءة — فالذاكرة تنحرر تحت إيده والتطبيق يطيح.
+     */
     fun stop() {
         isRunning = false
         opening = false
-        try { session?.close() } catch (e: Exception) {}
-        session = null
-        try { device?.close() } catch (e: Exception) {}
-        device = null
-        try { reader?.close() } catch (e: Exception) {}
-        reader = null
-        thread?.quitSafely()
-        thread = null
-        handler = null
+        val s = session; val d = device; val r = reader; val t = thread; val h = handler
+        session = null; device = null; reader = null; thread = null; handler = null
+        val teardown = Runnable {
+            try { s?.close() } catch (e: Exception) {}
+            try { d?.close() } catch (e: Exception) {}
+            try { r?.setOnImageAvailableListener(null, null) } catch (e: Exception) {}
+            try { r?.close() } catch (e: Exception) {}
+            t?.quitSafely()
+        }
+        if (h == null || !h.post(teardown)) teardown.run()
     }
 
     fun release() {
