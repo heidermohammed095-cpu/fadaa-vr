@@ -57,8 +57,8 @@ class AppWindow(
         bar.curve = 0f
         bar.offY = -h / 2f - 0.024f * cs - bar.height / 2f
 
-        grab.width = 0.11f * cs
-        grab.height = 0.013f * cs
+        grab.width = 0.16f * cs
+        grab.height = 0.018f * cs
         grab.curve = 0f
         grab.offY = bar.offY - bar.height / 2f - 0.022f * cs - grab.height / 2f
 
@@ -67,7 +67,7 @@ class AppWindow(
         val phi = (w / 2f) / r
         val edgeX = w / 2f + (r * sin(phi) - w / 2f) * curve
         val edgeZ = r * (1f - cos(phi)) * curve
-        val c = 0.09f * cs
+        val c = 0.12f * cs
         for ((p, sx) in listOf(cornerL to -1f, cornerR to 1f)) {
             p.width = c; p.height = c; p.curve = 0f
             p.offX = sx * edgeX; p.offY = -h / 2f; p.offZ = edgeZ
@@ -105,7 +105,15 @@ class Pointer(val kind: Int) {
     var r0 = 1f
     var s0 = 1f
 
+    /** الضغطة معلّقة: ننتظر نعرف هي نقرة لو سحب لو مسك للتحريك. */
+    var pendingDown = false
+    /** تقدّم "اثبت حتى تمسك النافذة" من 0 إلى 1. */
+    var holdProgress = 0f
+
     // اليد
+    var pinch = 1f
+    var lm: FloatArray? = null
+    var onFrames = 0
     var u = 0.5f
     var v = 0.5f
     var lastSeen = 0L
@@ -128,8 +136,18 @@ class Shell(
     private val settings: Settings,
     private val host: Host,
 ) {
+    /** أحداث للشرح التفاعلي — تُستدعى من خيط الرسم. */
+    interface Listener {
+        fun onHandSeen()
+        fun onPinch()
+        fun onMoved()
+        fun onResized()
+    }
+    var listener: Listener? = null
+
     /** اللي يحتاجه المنطق من النشاط — على خيط الواجهة. */
     interface Host {
+        fun setTip(text: String)
         fun createWindowUi(app: AppInfo, desktop: Boolean, url: String, onReady: (AppWindow) -> Unit)
         fun destroyWindowUi(w: AppWindow)
         fun attachWeb(w: AppWindow)
@@ -144,6 +162,27 @@ class Shell(
     lateinit var homePanel: ViewPanel
     lateinit var kbPanel: ViewPanel
     lateinit var homeBtnPanel: ViewPanel
+    lateinit var tipPanel: ViewPanel
+    lateinit var tutPanel: ViewPanel
+
+    /** كتابة صغيرة تطلع فوق المقبض اللي تأشر عليه: "اسحب للتحريك". */
+    val tip = Placed().apply { visible = false }
+    private var lastTip = ""
+    val tutorial = Placed().apply { visible = false }
+
+    // التكبير بيدين
+    private var thWin: AppWindow? = null
+    private var thA: Pointer? = null
+    private var thB: Pointer? = null
+    private var thAngle0 = 1f
+    private var thS0 = 1f
+    private var thOffYaw = 0f
+    private var thOffPitch = 0f
+
+    // آخر قيم الكاميرا — نحتاجها للاختبار الآلي ولرسم نقاط اليد
+    var camTanH = 0.7f; private set
+    var camTanV = 0.4f; private set
+    var camScale = 1f; private set
 
     val home = Placed().apply { dist = 1.25f; pitch = -6f }
     val homeGrab = Placed()
@@ -285,6 +324,16 @@ class Shell(
 
     private var lastStereo: Boolean? = null
 
+    fun showTutorial(on: Boolean) {
+        tutorial.visible = on
+        if (on) {
+            tutorial.yaw = gazeYaw()
+            tutorial.pitch = if (stereo) 2f else 0f
+            tutorial.dist = if (stereo) 1.15f else 0.95f
+            home.visible = false
+        }
+    }
+
     fun applyDistance() {
         for (w in windows) w.dist = settings.distance
         save()
@@ -395,6 +444,13 @@ class Shell(
         }
         homeBtn.width = 0.075f; homeBtn.height = 0.075f
         homeBtn.update(invHead)
+
+        tutorial.width = 0.62f
+        tutorial.height = tutorial.width * TutorialUi.H_DP / TutorialUi.W_DP
+        tutorial.update(invHead)
+        tip.width = 0.17f
+        tip.height = tip.width * TipUi.H_DP / TipUi.W_DP
+        tip.update(invHead)
     }
 
     /** أقرب شي يضربه الشعاع. الأولوية للمقابض الصغيرة إذا تداخلت. */
@@ -414,84 +470,125 @@ class Shell(
                 best = Hit(type, h.t, h.u, h.v, win, panel, p, h.lx, h.ly)
             }
         }
+        /** المقابض الرفيعة: نقبل الضغطة حتى لو جاية قريبة منها شوية. */
+        fun considerPadded(type: Int, p: Placed, win: AppWindow?, padX: Float, padY: Float, bias: Float) {
+            if (!p.visible) return
+            val h = p.project(r) ?: return
+            if (kotlin.math.abs(h.lx) > p.width * 0.5f * padX || kotlin.math.abs(h.ly) > p.height * 0.5f * padY) return
+            val score = h.t - bias
+            if (score < bestScore) {
+                bestScore = score
+                best = Hit(type, h.t, h.u.coerceIn(0f, 1f), h.v.coerceIn(0f, 1f), win, null, p, h.lx, h.ly)
+            }
+        }
+        if (tutorial.visible) consider(T_PANEL, tutorial, null, tutPanel, 0.6f)
         if (homeBtn.visible) consider(T_PANEL, homeBtn, null, homeBtnPanel, 0.5f)
         if (keyboard.visible) consider(T_PANEL, keyboard, null, kbPanel, 0.2f)
         if (home.visible) {
             consider(T_PANEL, home, null, homePanel, 0.1f)
-            consider(T_HOME_GRAB, homeGrab, null, null, 0.12f)
+            considerPadded(T_HOME_GRAB, homeGrab, null, 1.6f, 4f, 0.12f)
         }
         for (w in windows) {
             if (!w.glReady) continue
             consider(T_CONTENT, w.content, w, null, 0f)
             consider(T_PANEL, w.bar, w, w.chrome, 0.02f)
-            consider(T_GRAB, w.grab, w, null, 0.03f)
-            if (w.hovered || w === focused) {
-                consider(T_CORNER_L, w.cornerL, w, null, 0.04f)
-                consider(T_CORNER_R, w.cornerR, w, null, 0.04f)
-            }
+            considerPadded(T_GRAB, w.grab, w, 1.5f, 4.5f, 0.03f)
+            consider(T_CORNER_L, w.cornerL, w, null, 0.04f)
+            consider(T_CORNER_R, w.cornerR, w, null, 0.04f)
         }
         return best
     }
 
     // ---------- الضغط والسحب ----------
 
+    /** كم درجة لازم يتحرك المؤشر حتى الضغطة تصير سحب أو تمرير. */
+    private fun slop(p: Pointer) = when (p.kind) { K_HAND -> 2.4f; K_GAZE -> 1.6f; else -> 0.8f }
+
     fun press(p: Pointer, r: Ray, now: Long) {
         p.pressed = true
         p.ray = r
         p.downRay = r
         p.downTime = now
+        p.holdProgress = 0f
+        p.pendingDown = false
+        // اليد الثانية وهي الأولى ماسكة نافذة = تكبير وتحريك بيدين
+        if (p.kind == K_HAND) {
+            val other = handP.firstOrNull { it !== p && it.pressed && it.mode != M_NONE }
+            val ow = other?.cap?.win
+            if (other != null && ow != null && !ow.closed) {
+                startTwoHand(other, p, ow)
+                return
+            }
+        }
         val h = raycast(r)
         p.cap = h
         p.mode = M_NONE
         if (h == null) return
         h.win?.let { setFocus(it) }
         when (h.type) {
-            T_CONTENT -> {
-                p.mode = M_CONTENT
-                p.frozen = p.kind != K_TOUCH
-                p.downU = h.u; p.downV = h.v
-                h.win!!.web.touch(MotionEvent.ACTION_DOWN, h.u, h.v)
-            }
-            T_PANEL -> {
-                p.mode = M_PANEL
-                p.frozen = p.kind != K_TOUCH
-                p.downU = h.u; p.downV = h.v
-                panelTouch(h.panel!!, MotionEvent.ACTION_DOWN, h.u, h.v)
-            }
-            T_GRAB -> {
-                p.mode = M_MOVE
-                p.offYaw = Geo.wrapDeg(h.win!!.yaw - r.yawDeg)
-                p.offPitch = h.win.pitch - r.pitchDeg
-            }
-            T_HOME_GRAB -> {
-                p.mode = M_HOME_MOVE
-                p.offYaw = Geo.wrapDeg(home.yaw - r.yawDeg)
-                p.offPitch = home.pitch - r.pitchDeg
-            }
-            T_CORNER_L, T_CORNER_R -> {
-                val w = h.win!!
-                val pr = w.content.project(r)
-                p.mode = M_RESIZE
-                p.r0 = if (pr != null) hypot(pr.lx, pr.ly).coerceAtLeast(0.05f) else 0.3f
-                p.s0 = w.scale
-            }
+            T_CONTENT -> { p.mode = M_CONTENT; p.pendingDown = true; p.downU = h.u; p.downV = h.v }
+            T_PANEL -> { p.mode = M_PANEL; p.pendingDown = true; p.downU = h.u; p.downV = h.v }
+            T_GRAB -> beginMove(p, r, h.win!!)
+            T_HOME_GRAB -> beginHomeMove(p, r)
+            T_CORNER_L, T_CORNER_R -> beginResize(p, r, h.win!!)
         }
+    }
+
+    private fun beginMove(p: Pointer, r: Ray, w: AppWindow) {
+        p.mode = M_MOVE
+        p.offYaw = Geo.wrapDeg(w.yaw - r.yawDeg)
+        p.offPitch = w.pitch - r.pitchDeg
+        setFocus(w)
+    }
+
+    private fun beginHomeMove(p: Pointer, r: Ray) {
+        p.mode = M_HOME_MOVE
+        p.offYaw = Geo.wrapDeg(home.yaw - r.yawDeg)
+        p.offPitch = home.pitch - r.pitchDeg
+    }
+
+    private fun beginResize(p: Pointer, r: Ray, w: AppWindow) {
+        val pr = w.content.project(r)
+        p.mode = M_RESIZE
+        p.r0 = if (pr != null) hypot(pr.lx, pr.ly).coerceAtLeast(0.05f) else 0.3f
+        p.s0 = w.scale
+        setFocus(w)
+    }
+
+    private fun send(h: Hit, action: Int, u: Float, v: Float) {
+        if (h.type == T_CONTENT) h.win!!.web.touch(action, u, v)
+        else panelTouch(h.panel!!, action, u, v)
     }
 
     fun drag(p: Pointer, r: Ray, now: Long) {
         p.ray = r
+        if (p.mode == M_TWOHAND) return
         val h = p.cap ?: return
         when (p.mode) {
             M_CONTENT, M_PANEL -> {
-                if (p.frozen) {
-                    // التثبيت: أول لحظات القرصة ما نحرّك، حتى الرجفة ما تتحول لسحب
+                if (p.pendingDown) {
                     val moved = p.downRay?.let { r.angleTo(it) } ?: 0f
-                    if (moved < 1.6f && now - p.downTime < 450) return
-                    p.frozen = false
+                    if (moved < slop(p)) {
+                        // ماسك بمكانه: بعد نص ثانية النافذة تنمسك وتمشي ويّا يدك
+                        val movable = h.win != null || h.panel === homePanel
+                        if (movable && h.panel !== kbPanel) {
+                            val held = (now - p.downTime).toFloat()
+                            p.holdProgress = ((held - 150f) / (HOLD_MS - 150f)).coerceIn(0f, 1f)
+                            if (held >= HOLD_MS) {
+                                p.pendingDown = false
+                                p.holdProgress = 0f
+                                if (h.panel === homePanel) beginHomeMove(p, r) else beginMove(p, r, h.win!!)
+                            }
+                        }
+                        return
+                    }
+                    // صار سحب: نبدي الضغطة من مكانها الأصلي ثم نكمل
+                    p.pendingDown = false
+                    p.holdProgress = 0f
+                    send(h, MotionEvent.ACTION_DOWN, p.downU, p.downV)
                 }
                 val pr = h.placed.project(r) ?: return
-                if (p.mode == M_CONTENT) h.win!!.web.touch(MotionEvent.ACTION_MOVE, pr.u, pr.v)
-                else panelTouch(h.panel!!, MotionEvent.ACTION_MOVE, pr.u, pr.v)
+                send(h, MotionEvent.ACTION_MOVE, pr.u, pr.v)
             }
             M_MOVE -> {
                 val w = h.win!!
@@ -512,29 +609,88 @@ class Shell(
     }
 
     fun release(p: Pointer, r: Ray?, now: Long) {
-        val h = p.cap
-        if (h != null) {
-            when (p.mode) {
-                M_CONTENT, M_PANEL -> {
-                    var u = p.downU; var v = p.downV
-                    if (!p.frozen && r != null) h.placed.project(r)?.let { u = it.u; v = it.v }
-                    if (p.mode == M_CONTENT) h.win!!.web.touch(MotionEvent.ACTION_UP, u, v)
-                    else panelTouch(h.panel!!, MotionEvent.ACTION_UP, u, v)
+        if (p.mode == M_TWOHAND) {
+            endTwoHand()
+        } else {
+            val h = p.cap
+            if (h != null) {
+                when (p.mode) {
+                    M_CONTENT, M_PANEL -> {
+                        if (p.pendingDown) {
+                            // نقرة سريعة بمكانها
+                            send(h, MotionEvent.ACTION_DOWN, p.downU, p.downV)
+                            send(h, MotionEvent.ACTION_UP, p.downU, p.downV)
+                        } else {
+                            var u = p.downU; var v = p.downV
+                            if (r != null) h.placed.project(r)?.let { u = it.u; v = it.v }
+                            send(h, MotionEvent.ACTION_UP, u, v)
+                        }
+                    }
+                    M_MOVE -> { save(); listener?.onMoved(); logWin("تحريك", h.win) }
+                    M_HOME_MOVE -> { save(); listener?.onMoved() }
+                    M_RESIZE -> { save(); listener?.onResized(); logWin("تكبير بالزاوية", h.win) }
                 }
-                M_MOVE, M_RESIZE, M_HOME_MOVE -> save()
             }
         }
         p.pressed = false
         p.cap = null
         p.mode = M_NONE
-        p.frozen = false
+        p.pendingDown = false
+        p.holdProgress = 0f
     }
 
     private fun cancel(p: Pointer) {
         val h = p.cap
-        if (h != null && p.mode == M_CONTENT) h.win!!.web.touch(MotionEvent.ACTION_CANCEL, p.downU, p.downV)
-        if (h != null && p.mode == M_PANEL) panelTouch(h.panel!!, MotionEvent.ACTION_CANCEL, p.downU, p.downV)
-        p.pressed = false; p.cap = null; p.mode = M_NONE
+        if (h != null && (p.mode == M_CONTENT || p.mode == M_PANEL) && !p.pendingDown) {
+            send(h, MotionEvent.ACTION_CANCEL, p.downU, p.downV)
+        }
+        p.pressed = false; p.cap = null; p.mode = M_NONE; p.pendingDown = false; p.holdProgress = 0f
+    }
+
+    private fun logWin(what: String, w: AppWindow?) {
+        if (w == null) return
+        android.util.Log.i("FadaaShell", "$what: yaw=%.1f pitch=%.1f scale=%.2f".format(w.yaw, w.pitch, w.scale))
+    }
+
+    // ---------- بيدين ----------
+
+    private fun midRay(a: Ray, b: Ray) = Ray(0f, 0f, 0f, a.dx + b.dx, a.dy + b.dy, a.dz + b.dz)
+
+    private fun startTwoHand(a: Pointer, b: Pointer, w: AppWindow) {
+        val ca = a.cap
+        if (ca != null && (a.mode == M_CONTENT || a.mode == M_PANEL) && !a.pendingDown) {
+            send(ca, MotionEvent.ACTION_CANCEL, a.downU, a.downV)
+        }
+        a.pendingDown = false; a.holdProgress = 0f
+        a.mode = M_TWOHAND; b.mode = M_TWOHAND
+        b.cap = a.cap
+        thWin = w; thA = a; thB = b
+        val ra = a.ray ?: return
+        val rb = b.ray ?: return
+        thAngle0 = ra.angleTo(rb).coerceAtLeast(2f)
+        thS0 = w.scale
+        val m = midRay(ra, rb)
+        thOffYaw = Geo.wrapDeg(w.yaw - m.yawDeg)
+        thOffPitch = w.pitch - m.pitchDeg
+        setFocus(w)
+    }
+
+    private fun updateTwoHand() {
+        val w = thWin ?: return
+        val ra = thA?.ray ?: return
+        val rb = thB?.ray ?: return
+        val ang = ra.angleTo(rb)
+        w.scale = (thS0 * ang / thAngle0).coerceIn(0.35f, 3f)
+        val m = midRay(ra, rb)
+        w.yaw = m.yawDeg + thOffYaw
+        w.pitch = (m.pitchDeg + thOffPitch).coerceIn(-65f, 65f)
+    }
+
+    private fun endTwoHand() {
+        if (thWin != null) { save(); listener?.onResized(); logWin("تكبير بيدين", thWin) }
+        // اليد اللي بعدها قارصة ما تسوي شي لين تفتح
+        for (q in listOfNotNull(thA, thB)) { if (q.mode == M_TWOHAND) { q.mode = M_NONE; q.cap = null } }
+        thWin = null; thA = null; thB = null
     }
 
     private fun panelTouch(panel: ViewPanel, action: Int, u: Float, v: Float) {
@@ -619,11 +775,14 @@ class Shell(
     // ---------- اليد والنظر كل إطار ----------
 
     fun updatePointers(hands: HandFrame?, camTanH: Float, camTanV: Float, passScale: Float, now: Long) {
+        this.camTanH = camTanH; this.camTanV = camTanV; this.camScale = if (stereo) passScale else 1f
         // النظر
         val g = gazeRay()
         gazeP.ray = g
         gazeP.active = stereo && settings.gazeControl
         if (gazeP.pressed) drag(gazeP, g, now)
+        // إصبع ثابت على الشاشة ما يرسل أحداث — نفحص "المسك المطوّل" كل إطار
+        if (touchP.pressed && touchP.pendingDown) touchP.ray?.let { drag(touchP, it, now) }
         gazeP.hover = if (gazeP.active) raycast(g) else null
         updateDwell(now)
 
@@ -650,7 +809,9 @@ class Shell(
             if (used[i]) continue
             val p = handP.firstOrNull { !it.active } ?: break
             p.active = true
+            p.onFrames = 0
             p.fu.reset(); p.fv.reset()
+            listener?.onHandSeen()
             feedHand(p, s, camTanH, camTanV, passScale, now)
         }
 
@@ -668,18 +829,124 @@ class Shell(
                 T_HOME_GRAB -> homeGrabHover = true
             }
         }
+        if (thWin != null) updateTwoHand()
+        updateTip()
+    }
+
+    /** الكتابة الصغيرة فوق المقبض: تشرح شنو يسوي قبل ما تضغط. */
+    private fun updateTip() {
+        var text = ""
+        var at: Hit? = null
+        var atRay: Ray? = null
+        for (p in listOf(handP[0], handP[1], gazeP, touchP)) {
+            if (!p.active && !p.pressed) continue
+            val h = (if (p.pressed) p.cap else p.hover) ?: continue
+            val t = when {
+                p.mode == M_TWOHAND -> "بعّد يدينك = تكبير، قرّبهن = تصغير"
+                p.mode == M_MOVE || p.mode == M_HOME_MOVE -> "تتحرك ويّا يدك — افتح أصابعك حتى تتركها"
+                p.mode == M_RESIZE -> "اسحب لبرّه = أكبر، لجوّه = أصغر"
+                p.holdProgress > 0.05f -> "اثبت… حتى تمسك النافذة"
+                h.type == T_GRAB || h.type == T_HOME_GRAB -> "اقرص واسحب للتحريك"
+                h.type == T_CORNER_L || h.type == T_CORNER_R -> "اقرص واسحب للتكبير والتصغير"
+                else -> ""
+            }
+            if (t.isNotEmpty()) { text = t; at = h; atRay = p.ray; break }
+        }
+        if (text != lastTip) {
+            lastTip = text
+            val tt = text
+            ui.post { host.setTip(tt) }
+        }
+        val h = at; val r = atRay
+        if (text.isEmpty() || h == null || r == null) { tip.visible = false; return }
+        tip.visible = true
+        tip.yaw = r.yawDeg
+        tip.pitch = r.pitchDeg + Math.toDegrees(atan((0.06f / h.t).toDouble())).toFloat()
+        tip.dist = (h.t - 0.03f).coerceAtLeast(0.4f)
+    }
+
+    // ---------- للاختبار الآلي ----------
+
+    /** نقطة بالعالم → إحداثيات صورة الكاميرا، حتى نحرّك يد وهمية عليها. */
+    fun worldToCam(x: Float, y: Float, z: Float): FloatArray? {
+        val head = FloatArray(16)
+        android.opengl.Matrix.invertM(head, 0, invHead, 0)
+        val e = FloatArray(4)
+        android.opengl.Matrix.multiplyMV(e, 0, head, 0, floatArrayOf(x, y, z, 1f), 0)
+        if (e[2] > -0.01f) return null
+        val u = (e[0] / -e[2] / (camTanH * camScale) + 1f) / 2f
+        val v = (1f - e[1] / -e[2] / (camTanV * camScale)) / 2f
+        return floatArrayOf(u, v)
+    }
+
+    private fun worldOf(p: Placed, lx: Float = 0f, ly: Float = 0f): FloatArray? {
+        val o = FloatArray(4)
+        p.worldPoint(lx, ly, 0f, o)
+        return worldToCam(o[0], o[1], o[2])
+    }
+
+    /** يبني حركة يد وهمية: سحب الخط، سحب الزاوية، مسك مطوّل، أو يدين. */
+    fun testScript(kind: String): List<List<HandSample>> {
+        val w = focused ?: windows.lastOrNull() ?: return emptyList()
+        val out = ArrayList<List<HandSample>>()
+        fun seg(n: Int, u0: Float, v0: Float, u1: Float, v1: Float, pinch: Float) {
+            for (i in 0 until n) {
+                val k = if (n > 1) i / (n - 1f) else 0f
+                out.add(listOf(HandSample(u0 + (u1 - u0) * k, v0 + (v1 - v0) * k, pinch)))
+            }
+        }
+        when (kind) {
+            "drag", "resize", "hold" -> {
+                val target = when (kind) {
+                    "drag" -> worldOf(w.grab)
+                    "resize" -> worldOf(w.cornerR, w.cornerR.width * 0.2f, -w.cornerR.height * 0.2f)
+                    else -> worldOf(w.content)
+                } ?: return emptyList()
+                val (u, v) = target[0] to target[1]
+                val du = if (kind == "resize") 0.10f else -0.16f
+                val dv = if (kind == "resize") 0.08f else 0.04f
+                seg(15, u, v, u, v, 1.0f)
+                if (kind == "hold") seg(28, u, v, u, v, 0.08f)
+                seg(45, u, v, u + du, v + dv, 0.08f)
+                seg(12, u + du, v + dv, u + du, v + dv, 1.0f)
+            }
+            "twohand" -> {
+                val c = worldOf(w.content) ?: return emptyList()
+                val a0 = c[0] - 0.05f; val b0 = c[0] + 0.05f; val y = c[1]
+                for (i in 0 until 10) out.add(listOf(HandSample(a0, y, 1f), HandSample(b0, y, 1f)))
+                for (i in 0 until 8) out.add(listOf(HandSample(a0, y, 0.08f), HandSample(b0, y, 1f)))
+                for (i in 0 until 45) {
+                    val k = i / 44f
+                    out.add(listOf(HandSample(a0 - 0.10f * k, y, 0.08f), HandSample(b0 + 0.10f * k, y, 0.08f)))
+                }
+                for (i in 0 until 12) out.add(listOf(HandSample(a0 - 0.1f, y, 1f), HandSample(b0 + 0.1f, y, 1f)))
+            }
+        }
+        return out
     }
 
     private fun feedHand(p: Pointer, s: HandSample, tanH: Float, tanV: Float, scale: Float, now: Long) {
         p.lastSeen = now
         p.u = p.fu.filter(s.u, now)
         p.v = p.fv.filter(s.v, now)
+        p.pinch = s.pinch
+        p.lm = s.lm
         val sc = if (stereo) scale else 1f
         val r = Ray.fromEye(invHead, (2f * p.u - 1f) * tanH * sc, -(2f * p.v - 1f) * tanV * sc, -1f)
         p.ray = r
-        if (!p.pressed && s.pinch < PINCH_ON) press(p, r, now)
-        else if (p.pressed && s.pinch > PINCH_OFF) release(p, r, now)
-        else if (p.pressed) drag(p, r, now)
+        if (!p.pressed) {
+            // إطارين متتاليين قارص = ضغطة. يمنع ضغطات وهمية من إطار واحد غلط
+            p.onFrames = if (s.pinch < PINCH_ON) p.onFrames + 1 else 0
+            if (p.onFrames >= 2) {
+                p.onFrames = 0
+                press(p, r, now)
+                listener?.onPinch()
+            }
+        } else if (s.pinch > PINCH_OFF) {
+            release(p, r, now)
+        } else {
+            drag(p, r, now)
+        }
         p.hover = if (p.pressed) p.cap else raycast(r)
     }
 
@@ -725,6 +992,8 @@ class Shell(
         const val M_MOVE = 3
         const val M_RESIZE = 4
         const val M_HOME_MOVE = 5
+        const val M_TWOHAND = 6
+        const val HOLD_MS = 600L
 
         const val C_BACK = 1
         const val C_FORWARD = 2
@@ -735,8 +1004,8 @@ class Shell(
         const val C_ROTATE = 7
         const val C_CLOSE = 8
 
-        const val PINCH_ON = 0.24f
-        const val PINCH_OFF = 0.38f
+        const val PINCH_ON = 0.26f
+        const val PINCH_OFF = 0.42f
         const val DWELL_MS = 1200L
     }
 }

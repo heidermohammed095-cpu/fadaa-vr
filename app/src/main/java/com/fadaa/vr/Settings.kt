@@ -23,6 +23,10 @@ class Settings(context: Context) {
 
     @Volatile var ambientVolume = prefs.getFloat("ambientVolume", 0.6f)
 
+    var tutorialDone: Boolean
+        get() = prefs.getBoolean("tutorialDone", false)
+        set(v) { prefs.edit().putBoolean("tutorialDone", v).apply() }
+
     var windowsJson: String
         get() = prefs.getString("windows", "") ?: ""
         set(v) { prefs.edit().putString("windows", v).apply() }

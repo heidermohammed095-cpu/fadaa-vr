@@ -140,6 +140,8 @@ class Renderer(
         shell.homePanel.uploadIfNeeded()
         shell.kbPanel.uploadIfNeeded()
         shell.homeBtnPanel.uploadIfNeeded()
+        shell.tipPanel.uploadIfNeeded()
+        shell.tutPanel.uploadIfNeeded()
 
         shell.updatePointers(hands.latest, camera.tanHalfH, camera.tanHalfV, settings.passScale, now)
         shell.layout()
@@ -229,9 +231,12 @@ class Renderer(
         }
         if (shell.keyboard.visible) drawView(shell.keyboard, shell.kbPanel, 1f)
         drawView(shell.homeBtn, shell.homeBtnPanel, 0.9f)
+        if (shell.tutorial.visible) drawView(shell.tutorial, shell.tutPanel, 1f)
 
-        // 4. المؤشرات
+        // 4. نقاط اليد فوق يدك الحقيقية، ثم المؤشرات والكتابة
+        for (p in shell.handP) if (p.active) drawHandDots(p)
         for (p in shell.handP) if (p.active) drawPointer(p, true)
+        if (shell.tip.visible) drawView(shell.tip, shell.tipPanel, 1f)
         if (shell.gazeP.active && shell.handP.none { it.active }) drawPointer(shell.gazeP, false)
     }
 
@@ -254,11 +259,10 @@ class Renderer(
             // لحد ما توصل أول صورة: لوح رمادي بنفس الشكل
             drawShape(c, 0, 0.92f, 0.92f, 0.94f, 0.9f, radius = 0.028f)
         }
-        if (w.hovered || w === shell.focused) {
-            val base = 0.5f
-            drawShape(w.cornerL, 3, 1f, 1f, 1f, if (w.cornerHover == -1) 1f else base, quadX = -1f)
-            drawShape(w.cornerR, 3, 1f, 1f, 1f, if (w.cornerHover == 1) 1f else base, quadX = 1f)
-        }
+        // الأقواس مبينة دائماً (مثل الفيديو)، وتضوّي لما تأشر عليها
+        val base = if (w.hovered || w === shell.focused) 0.6f else 0.32f
+        drawShape(w.cornerL, 3, 1f, 1f, 1f, if (w.cornerHover == -1) 1f else base, quadX = -1f)
+        drawShape(w.cornerR, 3, 1f, 1f, 1f, if (w.cornerHover == 1) 1f else base, quadX = 1f)
         drawView(w.bar, w.chrome, 1f)
         drawShape(w.grab, 0, 1f, 1f, 1f, if (w.grabHover) 0.95f else 0.55f, radius = w.grab.height / 2f)
     }
@@ -380,24 +384,53 @@ class Renderer(
         GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, 0)
     }
 
-    /** حلقة صغيرة على السطح اللي تأشر عليه؛ تمتلي لما تقرص. */
+    /**
+     * المؤشر: حلقة على السطح اللي تأشر عليه. تصغر كل ما تقرّب الإبهام
+     * من السبابة، وتمتلي لما تنضغط — فتعرف متى راح تنضغط بالضبط.
+     */
     private fun drawPointer(p: Pointer, hand: Boolean) {
         val r = p.ray ?: return
-        val h = if (p.pressed) null else p.hover
+        val h = if (p.pressed) p.cap else p.hover
         val d = h?.t?.minus(0.01f) ?: if (hand) 1.1f else 2.0f
-        tmp4[0] = r.dx * d; tmp4[1] = r.dy * d; tmp4[2] = r.dz * d
-        val dist = sqrt(tmp4[0] * tmp4[0] + tmp4[1] * tmp4[1] + tmp4[2] * tmp4[2])
         cursor.yaw = r.yawDeg
         cursor.pitch = r.pitchDeg
-        cursor.dist = dist
-        val size = (if (hand) 0.028f else 0.022f) * dist.coerceIn(0.5f, 3f)
+        cursor.dist = d
+        val closeness = if (hand) ((p.pinch - Shell.PINCH_ON) / 0.45f).coerceIn(0f, 1f) else 1f
+        val base = (if (hand) 0.034f else 0.022f) * d.coerceIn(0.5f, 3f)
+        val size = base * (0.45f + 0.55f * closeness)
         cursor.width = size; cursor.height = size
         cursor.update(invHead)
-        val alpha = if (h != null || p.pressed) 1f else 0.45f
-        if (p.pressed) {
-            drawShape(cursor, 2, 1f, 1f, 1f, 0.95f)
+        val handle = h != null && (h.type == Shell.T_GRAB || h.type == Shell.T_HOME_GRAB ||
+            h.type == Shell.T_CORNER_L || h.type == Shell.T_CORNER_R)
+        val (cr, cg, cb) = if (handle || p.mode == Shell.M_MOVE || p.mode == Shell.M_RESIZE || p.mode == Shell.M_TWOHAND)
+            Triple(0.35f, 0.62f, 1f) else Triple(1f, 1f, 1f)
+        val alpha = if (h != null || p.pressed) 1f else 0.5f
+        val progress = if (p.holdProgress > 0f) p.holdProgress else p.dwellProgress
+        if (p.pressed && progress <= 0f) {
+            drawShape(cursor, 2, cr, cg, cb, 0.95f)
         } else {
-            drawShape(cursor, 1, 1f, 1f, 1f, alpha, progress = p.dwellProgress)
+            drawShape(cursor, 1, cr, cg, cb, alpha, progress = progress)
+        }
+    }
+
+    /** 21 نقطة على مفاصل اليد، بنفس عمق صورة الكاميرا حتى تنطبق على يدك بالعينين. */
+    private val dot = Placed()
+    private fun drawHandDots(p: Pointer) {
+        val lm = p.lm ?: return
+        val sc = shell.camScale
+        val tanH = shell.camTanH * sc
+        val tanV = shell.camTanV * sc
+        val depth = passQuad.dist - 0.2f
+        for (k in 0 until 21) {
+            val u = lm[k * 2]; val v = lm[k * 2 + 1]
+            val ray = Ray.fromEye(invHead, (2f * u - 1f) * tanH, -(2f * v - 1f) * tanV, -1f)
+            dot.yaw = ray.yawDeg; dot.pitch = ray.pitchDeg; dot.dist = depth
+            val tip = k == 4 || k == 8
+            val sz = depth * (if (tip) 0.013f else 0.008f)
+            dot.width = sz; dot.height = sz
+            dot.update(invHead)
+            if (tip) drawShape(dot, 2, 0.35f, 0.62f, 1f, 0.95f)
+            else drawShape(dot, 2, 1f, 1f, 1f, 0.8f)
         }
     }
 

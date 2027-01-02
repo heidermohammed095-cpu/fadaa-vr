@@ -24,6 +24,8 @@ class HandSample(
     val v: Float,
     /** المسافة بين الإبهام والسبابة مقسومة على حجم الكف. أصغر = قرصة. */
     val pinch: Float,
+    /** نقاط اليد الـ21 (u,v) حتى نرسمها فوق يدك — تعرف إن التتبع شايفك. */
+    val lm: FloatArray? = null,
 )
 
 class HandFrame(val hands: List<HandSample>, val timeMs: Long)
@@ -58,9 +60,27 @@ class HandTracker(private val context: Context) {
                 val buf = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
                 buf.put(bytes)
                 buf.rewind()
+                landmarker = try {
+                    build(buf, Delegate.GPU).also { status = "جاهز (كرت الشاشة)" }
+                } catch (t: Throwable) {
+                    Log.i(TAG, "كرت الشاشة ما يدعم التتبع، نستخدم المعالج: ${t.message}")
+                    buf.rewind()
+                    build(buf, Delegate.CPU).also { status = "جاهز (المعالج)" }
+                }
+                available = true
+                Log.i(TAG, "تتبع اليد جاهز: $status")
+            } catch (t: Throwable) {
+                available = false
+                status = "غير متوفر: ${t.javaClass.simpleName}"
+                Log.w(TAG, "تتبع اليد غير متوفر", t)
+            }
+        }
+    }
+
+    private fun build(buf: ByteBuffer, delegate: Delegate): HandLandmarker {
                 val base = BaseOptions.builder()
                     .setModelAssetBuffer(buf)
-                    .setDelegate(Delegate.CPU)
+                    .setDelegate(delegate)
                     .build()
                 val opts = HandLandmarker.HandLandmarkerOptions.builder()
                     .setBaseOptions(base)
@@ -75,16 +95,7 @@ class HandTracker(private val context: Context) {
                         busy.set(false)
                     }
                     .build()
-                landmarker = HandLandmarker.createFromOptions(context, opts)
-                available = true
-                status = "جاهز"
-                Log.i(TAG, "تتبع اليد جاهز")
-            } catch (t: Throwable) {
-                available = false
-                status = "غير متوفر: ${t.javaClass.simpleName}"
-                Log.w(TAG, "تتبع اليد غير متوفر", t)
-            }
-        }
+                return HandLandmarker.createFromOptions(context, opts)
     }
 
     /** من خيط الكاميرا. يسكّر الصورة دائماً. */
@@ -135,17 +146,37 @@ class HandTracker(private val context: Context) {
             // نصحح النسبة لأن الإحداثيات موحّدة على العرض والارتفاع بشكل منفصل.
             val palm = hypot((wrist.x() - middleMcp.x()) * aspect, wrist.y() - middleMcp.y())
                 .coerceAtLeast(1e-3f)
-            val gap = hypot((thumb.x() - index.x()) * aspect, thumb.y() - index.y())
+            // العمق (z) يفرق لما اليد مايلة جانبياً: بدونه الأصابع تبين ملتصقة وهي مو
+            val dx = (thumb.x() - index.x()) * aspect
+            val dy = thumb.y() - index.y()
+            val dz = (thumb.z() - index.z()) * aspect
+            val gap = kotlin.math.sqrt(dx * dx + dy * dy + dz * dz)
+            val lm = FloatArray(42)
+            for (k in 0 until 21) { lm[k * 2] = hand[k].x(); lm[k * 2 + 1] = hand[k].y() }
             out.add(
                 HandSample(
                     u = (thumb.x() + index.x()) * 0.5f,
                     v = (thumb.y() + index.y()) * 0.5f,
                     pinch = gap / palm,
+                    lm = lm,
                 )
             )
         }
         latest = HandFrame(out, SystemClock.uptimeMillis())
         busy.set(false)
+    }
+
+    /**
+     * للاختبار: تسلسل إطارات يد وهمية (كل إطار قائمة أيادي). نجرّب بيه
+     * السحب والتكبير على المحاكي اللي ما بيه يد حقيقية.
+     */
+    fun injectScript(frames: List<List<HandSample>>, stepMs: Long = 33) {
+        Thread {
+            for (f in frames) {
+                latest = HandFrame(f, SystemClock.uptimeMillis())
+                Thread.sleep(stepMs)
+            }
+        }.start()
     }
 
     /** للاختبار على المحاكي (ما بيه يد): يد وهمية ثابتة لمدة 20 ثانية. */
@@ -213,7 +244,7 @@ class HandTracker(private val context: Context) {
  * مرشّح One Euro: يهدّي الرجفة بالحركة البطيئة، ويلحق بسرعة بالحركة
  * السريعة. بدونه المؤشر يرجف ويصعب تضغط على زر صغير.
  */
-class OneEuro(private val minCutoff: Float = 1.2f, private val beta: Float = 0.02f) {
+class OneEuro(private val minCutoff: Float = 1.0f, private val beta: Float = 6f) {
     private var x = 0f
     private var dx = 0f
     private var t = 0L
@@ -231,7 +262,7 @@ class OneEuro(private val minCutoff: Float = 1.2f, private val beta: Float = 0.0
         val rawDx = (value - x) / dt
         val aD = alpha(1.0f, dt)
         dx += aD * (rawDx - dx)
-        val cutoff = minCutoff + beta * kotlin.math.abs(dx) * 100f
+        val cutoff = minCutoff + beta * kotlin.math.abs(dx)
         val a = alpha(cutoff, dt)
         x += a * (value - x)
         return x

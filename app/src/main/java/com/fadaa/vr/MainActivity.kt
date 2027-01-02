@@ -25,7 +25,7 @@ import android.widget.Toast
 import org.json.JSONArray
 import java.util.concurrent.CopyOnWriteArrayList
 
-class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
+class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host, TutorialActions, Shell.Listener {
 
     private lateinit var settings: Settings
     private lateinit var lens: LensProfile
@@ -41,6 +41,8 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
     private lateinit var uiCtx: android.content.Context
     private lateinit var home: HomeUi
     private lateinit var modeHint: TextView
+    private lateinit var tipUi: TipUi
+    private lateinit var tutorialUi: TutorialUi
 
     private val uiPanels = CopyOnWriteArrayList<ViewPanel>()
     private val main = Handler(Looper.getMainLooper())
@@ -83,6 +85,12 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
         shell.kbPanel = addPanel(kb.root, KeyboardUi.W_DP, KeyboardUi.H_DP)
         // زر القائمة الصغير اللي يتبع نظرك
         shell.homeBtnPanel = addPanel(buildHomeButton(), 64, 64)
+        // الكتابة فوق المقابض، والشرح التفاعلي
+        tipUi = TipUi(uiCtx)
+        shell.tipPanel = addPanel(tipUi.root, TipUi.W_DP, TipUi.H_DP)
+        tutorialUi = TutorialUi(uiCtx, this)
+        shell.tutPanel = addPanel(tutorialUi.root, TutorialUi.W_DP, TutorialUi.H_DP)
+        shell.listener = this
 
         renderer = Renderer(shell, settings, lens, head, camera, hands, Panorama(this)) {
             main.post { onGlReady() }
@@ -155,6 +163,7 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
     private fun onGlReady() {
         glReady = true
         restoreWindows()
+        if (!settings.tutorialDone) showTutorial()
         pendingCmd?.let { runCommands(it) }
         pendingCmd = null
         updateCameraWanted()
@@ -416,6 +425,32 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
 
     override fun hideHome() = shell.post { shell.home.visible = false }
 
+    override fun showTutorial() {
+        tutorialUi.start()
+        shell.post { shell.showTutorial(true) }
+    }
+
+    // ---------- الشرح ----------
+
+    override fun tutorialOpenDemoWindow() {
+        shell.post {
+            if (shell.windows.isEmpty()) main.post { AppCatalog.byId("google")?.let { openApp(it) } }
+        }
+    }
+
+    override fun tutorialDone() {
+        settings.tutorialDone = true
+        shell.post { shell.showTutorial(false); shell.showHome() }
+    }
+
+    // أحداث التتبع (من خيط الرسم) → الشرح (خيط الواجهة)
+    override fun onHandSeen() { main.post { tutorialUi.event(TutorialUi.W_HAND) } }
+    override fun onPinch() = Unit
+    override fun onMoved() { main.post { tutorialUi.event(TutorialUi.W_MOVE) } }
+    override fun onResized() { main.post { tutorialUi.event(TutorialUi.W_RESIZE) } }
+
+    override fun setTip(text: String) { tipUi.set(text) }
+
     // ---------- KeyboardActions ----------
 
     override fun text(s: String) { shell.focusedWeb?.insertText(s) }
@@ -449,6 +484,12 @@ class MainActivity : Activity(), HomeActions, KeyboardActions, Shell.Host {
                 "scale" -> v.toFloatOrNull()?.let { f -> shell.post { shell.focused?.scale = f } }
                 "kb" -> shell.post { shell.focused?.let { shell.chrome(it, Shell.C_KEYBOARD) } }
                 "closeall" -> shell.post { for (w in shell.windows.toList()) shell.closeWindow(w) }
+                "tutorial" -> if (v == "off") tutorialDone() else showTutorial()
+                "hand" -> shell.post {
+                    // حركة يد وهمية: drag / resize / hold / twohand
+                    val script = shell.testScript(v)
+                    if (script.isNotEmpty()) hands.injectScript(script)
+                }
                 "handtest" -> shell.post {
                     // يد وهمية بنص الصورة: نتأكد إن المؤشر ينرسم بمكانه
                     hands.injectForTest(v.toFloatOrNull() ?: 0.5f)

@@ -158,6 +158,13 @@ class IconDrawable(private val kind: Int, color: Int, var level: Float = 1f) : D
                 canvas.drawRoundRect(r, 2.5f, 2.5f, stroke)
                 canvas.drawLine(18.3f, 10f, 18.3f, 14f, stroke)
             }
+            HELP -> {
+                canvas.drawCircle(12f, 12f, 9.5f, stroke)
+                path.moveTo(9.2f, 9.3f); path.cubicTo(9.2f, 6.2f, 14.8f, 6.2f, 14.8f, 9.3f)
+                path.cubicTo(14.8f, 11.6f, 12f, 11.6f, 12f, 14f)
+                canvas.drawPath(path, stroke)
+                canvas.drawCircle(12f, 17.2f, 1.2f, fill)
+            }
             SPEAKER -> {
                 path.moveTo(3f, 9.5f); path.lineTo(7f, 9.5f); path.lineTo(12f, 5f)
                 path.lineTo(12f, 19f); path.lineTo(7f, 14.5f); path.lineTo(3f, 14.5f); path.close()
@@ -197,5 +204,6 @@ class IconDrawable(private val kind: Int, color: Int, var level: Float = 1f) : D
         const val CENTER = 18
         const val PHONE = 19
         const val SPEAKER = 20
+        const val HELP = 21
     }
 }

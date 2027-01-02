@@ -21,6 +21,7 @@ interface HomeActions {
     fun recenter()
     fun lensChanged()
     fun hideHome()
+    fun showTutorial()
 }
 
 /**
@@ -48,15 +49,17 @@ class HomeUi(
     private var modeCards = ArrayList<View>()
 
     init {
+        // مثل الفيديو: سهم على اليسار، الأيقونات بالنص، وعمود الأزرار على اليمين
         val col = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
         }
-        col.addView(buildToolbar(), LinearLayout.LayoutParams(-2, Ui.px(68)).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-        })
-        col.addView(View(ctx), LinearLayout.LayoutParams(1, Ui.px(16)))
-        col.addView(pages, LinearLayout.LayoutParams(-1, 0, 1f))
+        val arrow = Ui.iconButton(ctx, IconDrawable.FORWARD, 44, Ui.GLASS) { showTab(TAB_APPS) }
+        arrow.background = Ui.pressable(0x66000000, 0x553A3A40, 0f, oval = true)
+        col.addView(arrow, LinearLayout.LayoutParams(Ui.px(44), Ui.px(44)).apply { rightMargin = Ui.px(8) })
+        col.addView(pages, LinearLayout.LayoutParams(0, -1, 1f))
+        col.addView(buildToolbar(), LinearLayout.LayoutParams(Ui.px(76), -2).apply { leftMargin = Ui.px(10) })
 
         addPage(buildApps())
         addPage(buildEnv())
@@ -75,8 +78,8 @@ class HomeUi(
 
     fun showTab(i: Int) {
         for ((k, v) in pageViews.withIndex()) v.visibility = if (k == i) View.VISIBLE else View.GONE
-        // الأزرار مرتبة من اليسار: الوضع، الشاشات، التحكم، البيئة، التطبيقات
-        val order = intArrayOf(TAB_MODE, TAB_SCREENS, TAB_CONTROLS, TAB_ENV, TAB_APPS)
+        // الأزرار من فوق: التطبيقات، البيئة، الشاشات، التحكم، النظارة
+        val order = intArrayOf(TAB_APPS, TAB_ENV, TAB_SCREENS, TAB_CONTROLS, TAB_MODE)
         for ((k, b) in tabButtons.withIndex()) Ui.setTabSelected(b, order[k] == i)
     }
 
@@ -96,34 +99,37 @@ class HomeUi(
     // ---------- الشريط العلوي ----------
 
     private fun buildToolbar(): View {
-        tabs.orientation = LinearLayout.HORIZONTAL
-        tabs.gravity = Gravity.CENTER_VERTICAL
-        tabs.background = Ui.round(Ui.GLASS, 34f)
-        tabs.setPadding(Ui.px(14), 0, Ui.px(8), 0)
-
-        val bat = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(Ui.px(6), 0, Ui.px(12), 0)
-        }
-        bat.addView(ImageView(ctx).apply { setImageDrawable(batteryIcon) }, LinearLayout.LayoutParams(Ui.px(30), Ui.px(30)))
-        bat.addView(batteryText, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = Ui.px(5) })
-        tabs.addView(bat)
+        tabs.orientation = LinearLayout.VERTICAL
+        tabs.gravity = Gravity.CENTER_HORIZONTAL
+        tabs.background = Ui.round(Ui.GLASS, 38f)
+        tabs.setPadding(0, Ui.px(10), 0, Ui.px(10))
 
         val defs = listOf(
-            IconDrawable.GLASSES to TAB_MODE,
+            IconDrawable.GRID to TAB_APPS,
+            IconDrawable.MOUNTAIN to TAB_ENV,
             IconDrawable.SUN to TAB_SCREENS,
             IconDrawable.HAND to TAB_CONTROLS,
-            IconDrawable.MOUNTAIN to TAB_ENV,
-            IconDrawable.GRID to TAB_APPS,
+            IconDrawable.GLASSES to TAB_MODE,
         )
         for ((icon, tab) in defs) {
-            val b = Ui.iconButton(ctx, icon, 54) { showTab(tab) }
+            val b = Ui.iconButton(ctx, icon, 56) { showTab(tab) }
             tabButtons.add(b)
-            tabs.addView(b, LinearLayout.LayoutParams(Ui.px(54), Ui.px(54)).apply {
-                leftMargin = Ui.px(3); rightMargin = Ui.px(3)
+            tabs.addView(b, LinearLayout.LayoutParams(Ui.px(56), Ui.px(56)).apply {
+                topMargin = Ui.px(3); bottomMargin = Ui.px(3)
             })
         }
+        val help = Ui.iconButton(ctx, IconDrawable.HELP, 56) { actions.showTutorial() }
+        tabs.addView(help, LinearLayout.LayoutParams(Ui.px(56), Ui.px(56)).apply { topMargin = Ui.px(3) })
+
+        val bat = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, Ui.px(8), 0, 0)
+        }
+        bat.addView(ImageView(ctx).apply { setImageDrawable(batteryIcon) }, LinearLayout.LayoutParams(Ui.px(30), Ui.px(26)))
+        batteryText.textSize = 12f
+        bat.addView(batteryText)
+        tabs.addView(bat)
         return tabs
     }
 
@@ -132,7 +138,7 @@ class HomeUi(
     private fun buildApps(): View {
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+            gravity = Gravity.CENTER
         }
         val apps = AppCatalog.apps
         val rows = listOf(apps.subList(0, 5), apps.subList(5, apps.size))
@@ -142,7 +148,7 @@ class HomeUi(
                 gravity = Gravity.CENTER
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
             }
-            for (a in row) r.addView(tile(a), LinearLayout.LayoutParams(Ui.px(112), -2))
+            for (a in row) r.addView(tile(a), LinearLayout.LayoutParams(Ui.px(106), -2))
             col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Ui.px(14) })
         }
 
@@ -181,8 +187,8 @@ class HomeUi(
             setImageDrawable(LetterDrawable(app.name.take(1), app.color))
             scaleType = ImageView.ScaleType.FIT_CENTER
         }
-        circle.addView(iv, FrameLayout.LayoutParams(Ui.px(46), Ui.px(46), Gravity.CENTER))
-        t.addView(circle, LinearLayout.LayoutParams(Ui.px(80), Ui.px(80)))
+        circle.addView(iv, FrameLayout.LayoutParams(Ui.px(60), Ui.px(60), Gravity.CENTER))
+        t.addView(circle, LinearLayout.LayoutParams(Ui.px(76), Ui.px(76)))
         val label = Ui.shadowed(Ui.text(ctx, app.name, 15f, Ui.WHITE, bold = true)).apply {
             maxLines = 1
             gravity = Gravity.CENTER
@@ -361,13 +367,13 @@ class HomeUi(
 
     private fun wrap(card: View): View {
         val f = FrameLayout(ctx)
-        f.addView(card, FrameLayout.LayoutParams(Ui.px(560), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        f.addView(card, FrameLayout.LayoutParams(Ui.px(560), -2, Gravity.CENTER))
         return f
     }
 
     companion object {
-        const val W_DP = 600
-        const val H_DP = 540
+        const val W_DP = 740
+        const val H_DP = 500
         const val TAB_APPS = 0
         const val TAB_ENV = 1
         const val TAB_SCREENS = 2
