@@ -130,8 +130,14 @@ class Renderer(
 
         // ARCore إذا شغال (مكانك + اتجاهك)، وإلا حساس الدوران (اتجاهك بس)
         val arOn = ar.running
-        val arTracking = arOn && ar.update(hands, settings.handTracking)
-        if (arTracking) ar.getView(headView) else head.getHeadView(headView)
+        if (arOn) ar.update(hands, settings.handTracking)
+        // مرة وحدة يثبّت ARCore نستخدمه دائماً (حتى لو ضاع لحظة نثبت آخر مكان)
+        if (arOn && ar.hasPose) {
+            ar.getView(headView)
+        } else {
+            head.getHeadView(headView)
+            if (arOn) ar.setAlignTarget(headView)
+        }
         Matrix.invertM(invHead, 0, headView, 0)
         shell.handMap = if (arOn && ar.mapReady) ar.imageToView else null
         shell.handAspect = if (arOn) ar.tanH / ar.tanV else 16f / 9f

@@ -31,6 +31,12 @@ class ArSource(private val activity: Activity) {
     @Volatile var status = "ما بدأ"; private set
     /** آخر مرة وصل إطار كاميرا من ARCore. */
     @Volatile var lastFrameAt = 0L; private set
+    /** ARCore ثبّت مكانك مرة على الأقل (فعندنا مصفوفة نظر صالحة). */
+    @Volatile var hasPose = false; private set
+    /** للمطابقة: المنظر من حساس الدوران لحظة ما يبدي ARCore. */
+    private val alignTo = FloatArray(16)
+    @Volatile private var alignPending = true
+    private var loggedImage = false
     @Volatile var resumedAt = 0L; private set
 
     var textureId = 0; private set
@@ -127,6 +133,7 @@ class ArSource(private val activity: Activity) {
         return try {
             s.resume()
             resumedAt = SystemClock.uptimeMillis()
+            alignPending = !hasPose
             lastFrameAt = 0L
             running = true
             true
@@ -205,6 +212,7 @@ class ArSource(private val activity: Activity) {
             imageToView[3] = out[3] - out[1]; imageToView[4] = out[5] - out[1]; imageToView[5] = out[1]
             cornersReady = true
             mapReady = true
+            Log.i(TAG, "زوايا النسيج: ${corners.joinToString { "%.2f".format(it) }}")
         }
         val cam = frame.camera
         // زاوية الرؤية من ARCore حتى لو بعده ما ثبّت مكانك
@@ -218,7 +226,18 @@ class ArSource(private val activity: Activity) {
         }
         if (tracking) {
             cam.getViewMatrix(rawView, 0)
-            synchronized(view) { Matrix.multiplyMM(view, 0, rawView, 0, recenter, 0) }
+            synchronized(view) {
+                if (alignPending) {
+                    // أول ما يثبّت: نخلي منظره = المنظر الحالي بالضبط، حتى ما تنط النوافذ
+                    val inv = FloatArray(16)
+                    Matrix.invertM(inv, 0, rawView, 0)
+                    Matrix.multiplyMM(recenter, 0, inv, 0, alignTo, 0)
+                    alignPending = false
+                    Log.i(TAG, "ثبّت بالغرفة — طابقت المنظر")
+                }
+                Matrix.multiplyMM(view, 0, rawView, 0, recenter, 0)
+            }
+            hasPose = true
         }
         // صورة لتتبع اليد: بحد أقصى 25 بالثانية حتى ما يحمى الموبايل
         val now = SystemClock.uptimeMillis()
@@ -226,6 +245,14 @@ class ArSource(private val activity: Activity) {
             try {
                 val img = frame.acquireCameraImage()
                 lastHandSubmit = now
+                if (!loggedImage) {
+                    loggedImage = true
+                    val y = img.planes[0].buffer
+                    var sum = 0L; var n = 0
+                    var i = 0
+                    while (i < y.limit()) { sum += (y.get(i).toInt() and 0xff); n++; i += 97 }
+                    Log.i(TAG, "صورة الكاميرا ${img.width}×${img.height} — إضاءة متوسطة ${if (n > 0) sum / n else -1}")
+                }
                 hands.submitAsync(img, if (sensorOrientation == 270) 180 else 0)
             } catch (t: Throwable) {
                 // الصورة بعدها ما جاهزة — الإطار الجاي
@@ -247,6 +274,9 @@ class ArSource(private val activity: Activity) {
     }
 
     fun getView(out: FloatArray) = synchronized(view) { System.arraycopy(view, 0, out, 0, 16) }
+
+    /** المنظر الحالي (من الحساس) — ARCore يطابق عليه أول ما يثبّت. */
+    fun setAlignTarget(v: FloatArray) = synchronized(view) { if (alignPending) System.arraycopy(v, 0, alignTo, 0, 16) }
 
     companion object {
         private const val TAG = "FadaaAR"
